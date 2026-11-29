@@ -523,7 +523,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         versionView.setPadding(dp(21), dp(10), dp(21), dp(10));
         versionView.setGravity(Gravity.CENTER);
         versionView.setBackground(Theme.createSelectorDrawable(getThemedColor(Theme.key_listSelector), Theme.RIPPLE_MASK_ALL));
-        versionView.setOnClickListener(v -> {});
+        versionView.setOnClickListener(v -> tw.nekomimi.nekogram.update.GithubUpdateUi.checkAndShow(getParentActivity()));
         versionView.setOnLongClickListener(v -> {
             versionViewPressCount++;
             if (versionViewPressCount < 2 && !BuildVars.DEBUG_PRIVATE_VERSION) {
@@ -600,7 +600,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         }
         subtitleView.setText(sb);
 
-        versionView.setText(getVersionName());
+        versionView.setText(getVersionName() + "\nTap to check for updates");
     }
 
 
@@ -1502,7 +1502,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
     }
 
     private void showVersionMenu() {
-        String message = versionView.getText().toString();
+        String message = getVersionName();
         BottomBuilder builder = new BottomBuilder(getParentActivity(), false);
         builder.addTitle(message);
 
@@ -1520,7 +1520,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         });
 
         builder.addItem(getString(R.string.CheckUpdate), R.drawable.msg_search, (it) -> {
-            Browser.openUrl(getContext(), "tg://update");
+            tw.nekomimi.nekogram.update.GithubUpdateUi.checkAndShow(getParentActivity());
             return Unit.INSTANCE;
         });
 
