@@ -36,7 +36,13 @@ ASSET="Roidgram-$VN.apk"
 echo "head=${GITHUB_SHA:-?} tag=$TAG versionCode=$VC"
 
 # Gate 1: signature must be the stable CI key.
-CERT=$("$APKSIGNER" verify --print-certs "$APK" | sed -n "s/Signer #1 certificate SHA-256 digest: //p")
+SIGOUT=$("$APKSIGNER" verify --print-certs "$APK" 2>&1 || true)
+CERT=$(echo "$SIGOUT" | grep -i "SHA-256 digest" | head -1 | sed 's/.*: *//' | tr -d '[:space:]')
+if [ -z "$CERT" ]; then
+  SIGOUT=$("$APKSIGNER" verify --verbose --print-certs "$APK" 2>&1 || true)
+  CERT=$(echo "$SIGOUT" | grep -i "SHA-256 digest" | head -1 | sed 's/.*: *//' | tr -d '[:space:]')
+fi
+echo "apksigner output (first lines):"; echo "$SIGOUT" | head -8 | cut -c1-160
 echo "cert=$CERT"
 [ "$CERT" = "$EXPECTED_CERT_SHA256" ] || { echo "PUBLISH ABORTED: unexpected signing certificate"; exit 1; }
 
