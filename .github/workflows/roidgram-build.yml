@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - base/nagramxf-stock
+      - feat/in-app-updater
   workflow_dispatch:
 
 permissions:
@@ -112,11 +113,12 @@ jobs:
 
   publish:
     name: Publish release
-    # Gated automatic release on the exact main head. Merging to main still requires
+    # Gated automatic release on the exact head of main or of feat/in-app-updater (the
+    # release line while PR #1 is not merged; the user approved releasing from it). Merging to main still requires
     # the user's explicit OK (standing rule); this job only runs after such a merge.
     # Dispatch runs never publish. Nothing is ever deleted or overwritten
     # (see .github/scripts/publish-release.sh gates).
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/in-app-updater')
     needs: [build, smoke]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
