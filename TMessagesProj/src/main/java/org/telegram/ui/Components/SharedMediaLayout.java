@@ -7845,7 +7845,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
         data.loading = true;
         profileActivity.getMediaDataController().loadMedia(idx == 0 ? dialog_id : mergeDialogId, 100, data.max_id[idx], 0, type, topicId, 1, profileActivity.getClassGuid(), data.requestIndex, null, null, skipPhotos);
         int have = data.messages.size();
-        android.widget.Toast.makeText(getContext(), "Loading all... " + have, android.widget.Toast.LENGTH_SHORT).show();
+        android.widget.Toast.makeText(getContext(), "Loading " + have + (data.totalCount[0] + data.totalCount[1] > have ? "/" + (data.totalCount[0] + data.totalCount[1]) : "") + "...", android.widget.Toast.LENGTH_SHORT).show();
     }
 
     private void selectAllLoadedMedia() {
