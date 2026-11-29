@@ -148,6 +148,6 @@ jobs:
           path: apk
       - name: Gate and publish
         run: |
-          APK=$(find apk -name '*arm64*.apk' | head -1)
+          APK=$(find apk -name '*universal*.apk' | head -1)
           test -n "$APK"
           bash .github/scripts/publish-release.sh "$APK"
