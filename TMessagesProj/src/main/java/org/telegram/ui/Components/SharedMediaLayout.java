@@ -701,6 +701,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
     private RLottieImageView optionsSearchImageView;
     private ActionBarMenuItem forwardItem;
     private ActionBarMenuItem gotoItem;
+    private ActionBarMenuItem selectAllItem;
     private ActionBarMenuItem pinItem;
     private ActionBarMenuItem unpinItem;
     private int searchItemState;
@@ -2234,6 +2235,14 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
         selectedMessagesCountTextView.setTextColor(getThemedColor(Theme.key_actionBarActionModeDefaultIcon));
         actionModeLayout.addView(selectedMessagesCountTextView, LayoutHelper.createLinear(0, LayoutHelper.MATCH_PARENT, 1.0f, 18, 0, 0, 0));
         actionModeViews.add(selectedMessagesCountTextView);
+
+        selectAllItem = new ActionBarMenuItem(context, null, getThemedColor(Theme.key_actionBarActionModeDefaultSelector), getThemedColor(Theme.key_actionBarActionModeDefaultIcon), false);
+        selectAllItem.setIcon(R.drawable.msg_select);
+        selectAllItem.setContentDescription("Select all videos");
+        selectAllItem.setDuplicateParentStateEnabled(false);
+        actionModeLayout.addView(selectAllItem, new LinearLayout.LayoutParams(dp(54), ViewGroup.LayoutParams.MATCH_PARENT));
+        actionModeViews.add(selectAllItem);
+        selectAllItem.setOnClickListener(v -> selectAllLoadedMedia());
 
         if (!DialogObject.isEncryptedDialog(dialog_id)) {
             if (!isStoriesView()) {
@@ -7802,6 +7811,64 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
         onActionModeSelectedUpdate(selectedFiles[0]);
         updateForwardItem();
         return true;
+    }
+
+    /**
+     * Selects every media item of the open tab that is already loaded. On the photo/video tab only
+     * videos are selected. Telegram caps one selection at 1000 messages, so that is the limit here too.
+     */
+    private void selectAllLoadedMedia() {
+        int tab = getClosestTab();
+        if (tab < 0 || tab >= sharedMediaData.length || sharedMediaData[tab] == null) {
+            return;
+        }
+        SharedMediaData data = sharedMediaData[tab];
+        ArrayList<MessageObject> list = new ArrayList<>(data.messages);
+        int added = 0;
+        boolean capped = false;
+        for (int i = 0; i < list.size(); i++) {
+            MessageObject m = list.get(i);
+            if (m == null || m.getId() == 0) {
+                continue;
+            }
+            if (tab == TAB_PHOTOVIDEO && !m.isVideo()) {
+                continue;
+            }
+            int loadIndex = m.getDialogId() == dialog_id ? 0 : 1;
+            if (selectedFiles[loadIndex].indexOfKey(m.getId()) >= 0) {
+                continue;
+            }
+            if (selectedFiles[0].size() + selectedFiles[1].size() >= 1000) {
+                capped = true;
+                break;
+            }
+            selectedFiles[loadIndex].put(m.getId(), m);
+            if (!m.canDeleteMessage(false, null)) {
+                cantDeleteMessagesCount++;
+            }
+            added++;
+        }
+        int total = selectedFiles[0].size() + selectedFiles[1].size();
+        if (total == 0) {
+            return;
+        }
+        onActionModeSelectedUpdate(selectedFiles[0]);
+        selectedMessagesCountTextView.setNumber(total, true);
+        deleteItem.setVisibility(cantDeleteMessagesCount == 0 ? View.VISIBLE : View.GONE);
+        if (gotoItem != null) {
+            gotoItem.setVisibility(total == 1 ? View.VISIBLE : View.GONE);
+        }
+        updateForwardItem();
+        updateRowsSelection(true);
+        String note;
+        if (capped) {
+            note = "Selected " + total + " (Telegram allows up to 1000 at once).";
+        } else if (!data.endReached[0]) {
+            note = "Selected " + total + " loaded. Scroll down to load more, then tap again.";
+        } else {
+            note = "Selected " + total + ".";
+        }
+        android.widget.Toast.makeText(getContext(), note, android.widget.Toast.LENGTH_SHORT).show();
     }
 
     private void onItemClick(int index, View view, MessageObject message, int a, int selectedMode) {
