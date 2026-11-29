@@ -73,7 +73,7 @@ fi
 PREV=0
 PREV_URL=$(api latest-release.json gh api "repos/$GITHUB_REPOSITORY/releases/latest" \
   --jq '.assets[] | select(.name == "roidgram-update.json") | .browser_download_url' 2>/dev/null || true)
-case "$PREV_URL" in https://*) ;; *) PREV_URL="" ;; esac
+[ -n "$FIX" ] || case "$PREV_URL" in https://*) ;; *) PREV_URL="" ;; esac
 if [ -n "$PREV_URL" ]; then
   PREV=$(api prev-manifest.json curl -fsSL "$PREV_URL" | jq -r '.versionCode')
 fi
