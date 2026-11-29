@@ -54,8 +54,8 @@ public class MyTelegramClient {
 
     static Credentials parseCredentials(String html) {
         if (html == null) return null;
-        Matcher id = Pattern.compile("App api_id:.*?<span[^>]*>\\s*(\\d+)\\s*</span>", Pattern.DOTALL).matcher(html);
-        Matcher hash = Pattern.compile("App api_hash:.*?<span[^>]*>\\s*([0-9a-fA-F]{32})\\s*</span>", Pattern.DOTALL).matcher(html);
+        Matcher id = Pattern.compile("App api_id:.*?<span[^>]*>\\s*(?:<[^>]+>\\s*)*(\\d+)", Pattern.DOTALL).matcher(html);
+        Matcher hash = Pattern.compile("App api_hash:.*?<span[^>]*>\\s*(?:<[^>]+>\\s*)*([0-9a-fA-F]{32})", Pattern.DOTALL).matcher(html);
         if (id.find() && hash.find()) {
             try {
                 return new Credentials(Integer.parseInt(id.group(1)), hash.group(1).toLowerCase());
