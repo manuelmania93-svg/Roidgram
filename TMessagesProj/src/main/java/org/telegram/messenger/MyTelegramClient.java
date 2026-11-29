@@ -128,6 +128,10 @@ public class MyTelegramClient {
 
     private static String describe(Response r) {
         String b = r.body == null ? "" : r.body.trim();
+        if (b.toLowerCase().contains("too many tries")) {
+            return "my.telegram.org is blocking this number for a while because of too many tries. "
+                    + "Do not request more codes. Try again in a few hours, or enter the values by hand.";
+        }
         if (b.length() > 160 || b.startsWith("<")) b = "";
         return "my.telegram.org refused (" + r.code + (b.isEmpty() ? "" : ": " + b) + "). Enter the values by hand.";
     }
