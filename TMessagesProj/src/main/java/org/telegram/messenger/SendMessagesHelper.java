@@ -2301,6 +2301,33 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         return sendMessageSmartChunks(chunks, ayuForwardModes, index + 1, asyncContinuation, peer, forwardFromMyName, hideCaption, notify, scheduleDate, scheduleRepeatPeriod, replyToTopMsg, video_timestamp, payStars, monoForumPeerId, suggestionParams, onAsyncFailure);
     }
 
+    private Utilities.Callback<Boolean> forwardChunkHook;
+
+    private int sendForwardQueue(final ArrayList<MessageObject> all, final int from, final long peer, final boolean forwardFromMyName, final boolean hideCaption, final boolean notify, final int scheduleDate, final int scheduleRepeatPeriod, final MessageObject replyToTopMsg, final int video_timestamp, final long payStars, final long monoForumPeerId, final MessageSuggestionParams suggestionParams) {
+        if (from >= all.size()) {
+            return 0;
+        }
+        final int to = Math.min(all.size(), from + 100);
+        final ArrayList<MessageObject> chunk = new ArrayList<>(all.subList(from, to));
+        forwardChunkHook = ok -> {
+            if (!ok) {
+                AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Forwarding stopped at " + from + "/" + all.size() + " (error).", android.widget.Toast.LENGTH_LONG).show());
+                return;
+            }
+            if (to >= all.size()) {
+                android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Forwarded " + all.size() + ".", android.widget.Toast.LENGTH_LONG).show();
+                return;
+            }
+            if ((to / 100) % 5 == 0) {
+                android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Forwarded " + to + "/" + all.size(), android.widget.Toast.LENGTH_SHORT).show();
+            }
+            sendForwardQueue(all, to, peer, forwardFromMyName, hideCaption, notify, scheduleDate, scheduleRepeatPeriod, replyToTopMsg, video_timestamp, payStars, monoForumPeerId, suggestionParams);
+        };
+        int result = sendMessageInternal(chunk, peer, forwardFromMyName, hideCaption, notify, scheduleDate, scheduleRepeatPeriod, replyToTopMsg, video_timestamp, payStars, monoForumPeerId, suggestionParams);
+        forwardChunkHook = null;
+        return result;
+    }
+
     private int sendMessageSmart(ArrayList<MessageObject> messages, final long peer, boolean forwardFromMyName, boolean hideCaption, boolean notify, int scheduleDate, int scheduleRepeatPeriod, MessageObject replyToTopMsg, int video_timestamp, long payStars, long monoForumPeerId, MessageSuggestionParams suggestionParams, Utilities.Callback2<Integer, String> onAsyncFailure) {
         if (messages == null || messages.isEmpty()) {
             return 0;
@@ -2325,6 +2352,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             return 0;
         }
         if (!hasAyuForwardMessages(messages)) {
+            if (messages.size() > 100 && !DialogObject.isEncryptedDialog(peer)) {
+                return sendForwardQueue(messages, 0, peer, forwardFromMyName, hideCaption, notify, scheduleDate, scheduleRepeatPeriod, replyToTopMsg, video_timestamp, payStars, monoForumPeerId, suggestionParams);
+            }
             return sendMessageInternal(messages, peer, forwardFromMyName, hideCaption, notify, scheduleDate, scheduleRepeatPeriod, replyToTopMsg, video_timestamp, payStars, monoForumPeerId, suggestionParams);
         }
         ArrayList<Boolean> ayuForwardModes = new ArrayList<>();
@@ -2878,8 +2908,20 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                     final ArrayList<MessageObject> newMsgArr = new ArrayList<>(objArr);
                     final LongSparseArray<TLRPC.Message> messagesByRandomIdsFinal = messagesByRandomIds;
                     final boolean scheduledOnline = scheduleDate == 0x7FFFFFFE;
-                    final Runnable send = () -> {
+                    final Utilities.Callback<Boolean> chunkDone = forwardChunkHook;
+                    forwardChunkHook = null;
+                    final Runnable[] sendSelf = new Runnable[1];
+                    final Runnable send = sendSelf[0] = () -> {
                         getConnectionsManager().sendRequest(req, (response, error) -> {
+                            if (chunkDone != null && error != null && error.text != null && error.text.startsWith("FLOOD_WAIT_")) {
+                                int waitSec = Utilities.parseInt(error.text.substring("FLOOD_WAIT_".length()));
+                                final int waitFinal = Math.max(1, waitSec);
+                                AndroidUtilities.runOnUIThread(() -> {
+                                    android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Telegram asks to wait " + waitFinal + " s. Forwarding continues automatically.", android.widget.Toast.LENGTH_LONG).show();
+                                    AndroidUtilities.runOnUIThread(sendSelf[0], (waitFinal + 1) * 1000L);
+                                });
+                                return;
+                            }
                             if (error == null) {
                                 SparseLongArray newMessagesByIds = new SparseLongArray();
                                 TLRPC.Updates updates = (TLRPC.Updates) response;
@@ -3051,6 +3093,10 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                                 AndroidUtilities.runOnUIThread(() -> {
                                     StarsController.getInstance(currentAccount).showPriceChangedToast(newMsgArr);
                                 });
+                            }
+                            if (chunkDone != null) {
+                                final boolean chunkOk = error == null;
+                                AndroidUtilities.runOnUIThread(() -> chunkDone.run(chunkOk));
                             }
                         }, ConnectionsManager.RequestFlagCanCompress | ConnectionsManager.RequestFlagInvokeAfter);
                     };
