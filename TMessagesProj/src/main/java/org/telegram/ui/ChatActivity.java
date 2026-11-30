@@ -18621,6 +18621,7 @@ public class ChatActivity extends BaseFragment implements
         }
 
         sideControlsButtonsLayout.showButton(ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_DOWN, show, animated);
+        sideControlsButtonsLayout.showButton(ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_UP, show && chatMode == 0, animated);
     }
 
     private void updateSearchUpDownButtonVisibility(boolean animated) {
@@ -52156,6 +52157,11 @@ public class ChatActivity extends BaseFragment implements
     private void onSideControlButtonOnClick(int buttonId, View v) {
         if (buttonId == ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_DOWN) {
             onPageDownClicked();
+        } else if (buttonId == ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_UP) {
+            wasManualScroll = true;
+            textSelectionHelper.cancelTextSelectionRunnable();
+            // Date 1 (1970) loads the very first messages of the chat, even in huge chats.
+            jumpToDate(1);
         } else if (buttonId == ChatActivitySideControlsButtonsLayout.BUTTON_MENTION) {
             loadLastUnreadMention();
         } else if (buttonId == ChatActivitySideControlsButtonsLayout.BUTTON_REACTIONS) {
