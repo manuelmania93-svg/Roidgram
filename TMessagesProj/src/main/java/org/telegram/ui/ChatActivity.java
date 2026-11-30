@@ -20939,6 +20939,74 @@ public class ChatActivity extends BaseFragment implements
         }));
     }
 
+    // Select-between for groups and private chats: walk the history from the end anchor down to the first anchor, 100 per request.
+    private void selectBetweenHistoryStep(final int offsetId, final int pages) {
+        final int total = selectedMessagesIds[0].size() + selectedMessagesIds[1].size();
+        if (!selectBetweenLoading || !actionBar.isActionModeShowed() || total == 0) {
+            selectBetweenLoading = false;
+            selectBetweenFetching = false;
+            return;
+        }
+        TLRPC.TL_messages_getHistory req = new TLRPC.TL_messages_getHistory();
+        req.peer = getMessagesController().getInputPeer(dialog_id);
+        req.offset_id = offsetId;
+        req.limit = 100;
+        req.min_id = selectBetweenBegin;
+        getConnectionsManager().sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+            if (!selectBetweenLoading) {
+                selectBetweenFetching = false;
+                return;
+            }
+            if (error != null || !(response instanceof TLRPC.messages_Messages)) {
+                if (error != null && error.text != null && error.text.startsWith("FLOOD_WAIT_")) {
+                    int wait = Math.max(1, Utilities.parseInt(error.text.substring("FLOOD_WAIT_".length())));
+                    AndroidUtilities.runOnUIThread(() -> selectBetweenHistoryStep(offsetId, pages), (wait + 1) * 1000L);
+                } else if (selectBetweenRetries++ < 6) {
+                    AndroidUtilities.runOnUIThread(() -> selectBetweenHistoryStep(offsetId, pages), 1500);
+                } else {
+                    selectBetweenLoading = false;
+                    selectBetweenFetching = false;
+                    android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + total + ": stopped (network error).", android.widget.Toast.LENGTH_LONG).show();
+                }
+                return;
+            }
+            TLRPC.messages_Messages res = (TLRPC.messages_Messages) response;
+            getMessagesController().putUsers(res.users, false);
+            getMessagesController().putChats(res.chats, false);
+            int minId = Integer.MAX_VALUE;
+            for (int i = 0; i < res.messages.size(); i++) {
+                TLRPC.Message m = res.messages.get(i);
+                if (m == null) {
+                    continue;
+                }
+                minId = Math.min(minId, m.id);
+                if (m instanceof TLRPC.TL_messageEmpty || m.id <= selectBetweenBegin || m.id >= selectBetweenEnd || selectedMessagesIds[0].indexOfKey(m.id) >= 0) {
+                    continue;
+                }
+                m.dialog_id = dialog_id;
+                MessageObject mo = new MessageObject(currentAccount, m, false, false);
+                int type = getMessageType(mo);
+                if (type == MESSAGE_TYPE_INVALID || type == MESSAGE_TYPE_SERVICE || type == MESSAGE_TYPE_SEND_ERROR_TEXT) {
+                    continue;
+                }
+                addToSelectedMessages(mo, true, false);
+            }
+            selectBetweenRetries = 0;
+            updateActionModeTitle();
+            if (minId == Integer.MAX_VALUE || minId <= selectBetweenBegin + 1 || res.messages.size() < 2) {
+                selectBetweenLoading = false;
+                selectBetweenFetching = false;
+                updateVisibleRows();
+                android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + (selectedMessagesIds[0].size() + selectedMessagesIds[1].size()) + ": range complete.", android.widget.Toast.LENGTH_LONG).show();
+                return;
+            }
+            if (pages % 10 == 9) {
+                android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + (selectedMessagesIds[0].size() + selectedMessagesIds[1].size()) + " so far...", android.widget.Toast.LENGTH_SHORT).show();
+            }
+            selectBetweenHistoryStep(minId, pages + 1);
+        }));
+    }
+
     private void addToSelectedMessages(MessageObject messageObject, boolean outside) {
         addToSelectedMessages(messageObject, outside, true);
     }
@@ -48610,6 +48678,11 @@ public class ChatActivity extends BaseFragment implements
                 selectBetweenFetching = true;
                 android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selecting everything between " + selectBetweenBegin + " and " + selectBetweenEnd + "...", android.widget.Toast.LENGTH_SHORT).show();
                 selectBetweenFetchStep(selectBetweenBegin, selectBetweenEnd, 0);
+            } else if (chatMode == 0 && !DialogObject.isEncryptedDialog(dialog_id) && !selectBetweenFetching) {
+                selectBetweenAddLoadedInRange();
+                selectBetweenFetching = true;
+                android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selecting everything between the two messages...", android.widget.Toast.LENGTH_SHORT).show();
+                selectBetweenHistoryStep(selectBetweenEnd, 0);
             } else {
                 continueSelectBetweenLoad();
             }
