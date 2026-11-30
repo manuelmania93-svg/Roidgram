@@ -2301,6 +2301,79 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         return sendMessageSmartChunks(chunks, ayuForwardModes, index + 1, asyncContinuation, peer, forwardFromMyName, hideCaption, notify, scheduleDate, scheduleRepeatPeriod, replyToTopMsg, video_timestamp, payStars, monoForumPeerId, suggestionParams, onAsyncFailure);
     }
 
+    /**
+     * Forwards a very large selection that is kept as ids only: every 100 ids are fetched, forwarded, and only then
+     * is the next batch fetched, so memory stays flat. Obeys FLOOD_WAIT by waiting and retrying.
+     */
+    public void forwardIdsInBatches(final long srcDialog, final int[] ids, final int from, final long peer, final boolean forwardFromMyName) {
+        if (from >= ids.length) {
+            android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Forwarded " + ids.length + ".", android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        final int to = Math.min(ids.length, from + 100);
+        final ArrayList<TLRPC.InputMessage> inputIds = new ArrayList<>();
+        for (int i = from; i < to; i++) {
+            TLRPC.TL_inputMessageID im = new TLRPC.TL_inputMessageID();
+            im.id = ids[i];
+            inputIds.add(im);
+        }
+        final TLObject req;
+        if (DialogObject.isChatDialog(srcDialog) && ChatObject.isChannel(-srcDialog, currentAccount)) {
+            TLRPC.TL_channels_getMessages r = new TLRPC.TL_channels_getMessages();
+            r.channel = getMessagesController().getInputChannel(-srcDialog);
+            r.id = inputIds;
+            req = r;
+        } else {
+            TLRPC.TL_messages_getMessages r = new TLRPC.TL_messages_getMessages();
+            r.id = inputIds;
+            req = r;
+        }
+        getConnectionsManager().sendRequest(req, (response, error) -> {
+            if (error != null) {
+                if (error.text != null && error.text.startsWith("FLOOD_WAIT_")) {
+                    final int waitSec = Math.max(1, Utilities.parseInt(error.text.substring("FLOOD_WAIT_".length())));
+                    AndroidUtilities.runOnUIThread(() -> {
+                        android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Telegram asks to wait " + waitSec + " s. Forwarding continues automatically.", android.widget.Toast.LENGTH_LONG).show();
+                        AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName), (waitSec + 1) * 1000L);
+                    });
+                } else {
+                    AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Forwarding stopped at " + from + "/" + ids.length + " (error).", android.widget.Toast.LENGTH_LONG).show());
+                }
+                return;
+            }
+            final TLRPC.messages_Messages res = (TLRPC.messages_Messages) response;
+            getMessagesController().putUsers(res.users, false);
+            getMessagesController().putChats(res.chats, false);
+            final ArrayList<MessageObject> list = new ArrayList<>();
+            for (int i = 0; i < res.messages.size(); i++) {
+                TLRPC.Message m = res.messages.get(i);
+                if (m == null || m instanceof TLRPC.TL_messageEmpty) {
+                    continue;
+                }
+                m.dialog_id = srcDialog;
+                list.add(new MessageObject(currentAccount, m, false, false));
+            }
+            AndroidUtilities.runOnUIThread(() -> {
+                if (list.isEmpty()) {
+                    forwardIdsInBatches(srcDialog, ids, to, peer, forwardFromMyName);
+                    return;
+                }
+                forwardChunkHook = ok -> {
+                    if (!ok) {
+                        AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Forwarding stopped at " + from + "/" + ids.length + " (error).", android.widget.Toast.LENGTH_LONG).show());
+                        return;
+                    }
+                    if ((to / 100) % 5 == 0 && to < ids.length) {
+                        android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Forwarded " + to + "/" + ids.length, android.widget.Toast.LENGTH_SHORT).show();
+                    }
+                    forwardIdsInBatches(srcDialog, ids, to, peer, forwardFromMyName);
+                };
+                sendMessage(list, peer, forwardFromMyName, false, true, 0, 0);
+                forwardChunkHook = null;
+            });
+        });
+    }
+
     private Utilities.Callback<Boolean> forwardChunkHook;
 
     private int sendForwardQueue(final ArrayList<MessageObject> all, final int from, final long peer, final boolean forwardFromMyName, final boolean hideCaption, final boolean notify, final int scheduleDate, final int scheduleRepeatPeriod, final MessageObject replyToTopMsg, final int video_timestamp, final long payStars, final long monoForumPeerId, final MessageSuggestionParams suggestionParams) {

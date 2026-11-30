@@ -5388,6 +5388,21 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
             args.putInt("dialogsType", DialogsActivity.DIALOGS_TYPE_FORWARD);
             DialogsActivity fragment = new DialogsActivity(args);
             fragment.setDelegate((fragment1, dids, message, param, notify, scheduleDate, scheduleRepeatPeriod, topicsFragment) -> {
+                if (bulkSelectionActive && bulkCount > 0) {
+                    final int[] bulk = bulkIdsForForward();
+                    final long src = bulkDialogId;
+                    closeActionMode();
+                    for (int a = 0; a < dids.size(); a++) {
+                        long did = dids.get(a).dialogId;
+                        if (message != null) {
+                            profileActivity.getSendMessagesHelper().sendMessage(SendMessagesHelper.SendMessageParams.of(message.toString(), did, null, null, null, true, null, null, null, true, 0, 0, null, false));
+                        }
+                        profileActivity.getSendMessagesHelper().forwardIdsInBatches(src, bulk, 0, did, id == forward_noquote);
+                    }
+                    android.widget.Toast.makeText(getContext(), "Forwarding " + bulk.length + " in batches of 100.", android.widget.Toast.LENGTH_LONG).show();
+                    fragment1.finishFragment();
+                    return true;
+                }
                 ArrayList<MessageObject> fmessages = new ArrayList<>();
                 for (int a = 1; a >= 0; a--) {
                     ArrayList<Integer> ids = new ArrayList<>();
@@ -6029,6 +6044,16 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
     }
 
     public boolean closeActionMode(boolean uncheckAnimated) {
+        if (bulkLoading || bulkSelectionActive) {
+            bulkLoading = false;
+            bulkSelectionActive = false;
+            bulkCount = 0;
+            bulkIds = new int[0];
+            if (bulkProgressDialog != null) {
+                try { bulkProgressDialog.dismiss(); } catch (Throwable ignore) {}
+                bulkProgressDialog = null;
+            }
+        }
         if (isActionModeShowed) {
             for (int a = 1; a >= 0; a--) {
                 selectedFiles[a].clear();
@@ -7872,9 +7897,174 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
         if (selectAllBulkPages % 5 == 0 || have <= 100) android.widget.Toast.makeText(getContext(), "Loading " + have + (data.totalCount[0] + data.totalCount[1] > have ? "/" + (data.totalCount[0] + data.totalCount[1]) : "") + "...", android.widget.Toast.LENGTH_SHORT).show();
     }
 
+    // ---- Bulk select-all for very large chats: ids only, background paging, progress dialog with Cancel ----
+    private boolean bulkSelectionActive;
+    private boolean bulkLoading;
+    private int[] bulkIds = new int[0];
+    private int bulkCount;
+    private long bulkDialogId;
+    private int bulkRetries;
+    private AlertDialog bulkProgressDialog;
+
+    private boolean canBulkSelect(int tab) {
+        return (tab == TAB_PHOTOVIDEO || tab == TAB_FILES) && mergeDialogId == 0 && topicId == 0 && !DialogObject.isEncryptedDialog(dialog_id);
+    }
+
+    private void startBulkSelectAll(int tab) {
+        if (bulkLoading) {
+            return;
+        }
+        bulkSelectionActive = false;
+        bulkCount = 0;
+        bulkIds = new int[8192];
+        bulkDialogId = dialog_id;
+        bulkRetries = 0;
+        bulkLoading = true;
+        for (int a = 0; a < 2; a++) {
+            for (int b = 0; b < selectedFiles[a].size(); b++) {
+                bulkAdd(selectedFiles[a].keyAt(b));
+            }
+        }
+        final int total = sharedMediaData[tab] != null ? sharedMediaData[tab].totalCount[0] : 0;
+        AlertDialog.Builder builder = new AlertDialog.Builder(getContext());
+        builder.setTitle("Selecting all");
+        builder.setMessage("Starting...");
+        builder.setCancelable(false);
+        builder.setNegativeButton("Cancel", (d, w) -> cancelBulkSelect());
+        bulkProgressDialog = builder.create();
+        bulkProgressDialog.show();
+        bulkLoadPage(tab, 0, total);
+    }
+
+    private void bulkAdd(int id) {
+        if (bulkCount == bulkIds.length) {
+            bulkIds = java.util.Arrays.copyOf(bulkIds, bulkIds.length * 2);
+        }
+        bulkIds[bulkCount++] = id;
+    }
+
+    private void cancelBulkSelect() {
+        bulkLoading = false;
+        bulkSelectionActive = false;
+        bulkCount = 0;
+        bulkIds = new int[0];
+        if (bulkProgressDialog != null) {
+            try { bulkProgressDialog.dismiss(); } catch (Throwable ignore) {}
+            bulkProgressDialog = null;
+        }
+        closeActionMode();
+    }
+
+    private void bulkLoadPage(final int tab, final int offsetId, final int total) {
+        if (!bulkLoading) {
+            return;
+        }
+        TLRPC.TL_messages_search req = new TLRPC.TL_messages_search();
+        req.peer = profileActivity.getMessagesController().getInputPeer(bulkDialogId);
+        req.q = "";
+        req.limit = 100;
+        req.offset_id = offsetId;
+        if (tab == TAB_FILES) {
+            req.filter = new TLRPC.TL_inputMessagesFilterDocument();
+        } else if (sharedMediaData[0] != null && sharedMediaData[0].filterType == FILTER_PHOTOS_ONLY) {
+            req.filter = new TLRPC.TL_inputMessagesFilterPhotos();
+        } else {
+            req.filter = new TLRPC.TL_inputMessagesFilterVideo();
+        }
+        if (req.peer == null) {
+            cancelBulkSelect();
+            return;
+        }
+        profileActivity.getConnectionsManager().sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+            if (!bulkLoading) {
+                return;
+            }
+            if (error != null) {
+                if (error.text != null && error.text.startsWith("FLOOD_WAIT_")) {
+                    int wait = Math.max(1, Utilities.parseInt(error.text.substring("FLOOD_WAIT_".length())));
+                    if (bulkProgressDialog != null) {
+                        bulkProgressDialog.setMessage("Found " + bulkCount + ". Telegram asks to wait " + wait + " s, continuing automatically.");
+                    }
+                    AndroidUtilities.runOnUIThread(() -> bulkLoadPage(tab, offsetId, total), (wait + 1) * 1000L);
+                } else if (++bulkRetries <= 8) {
+                    AndroidUtilities.runOnUIThread(() -> bulkLoadPage(tab, offsetId, total), 2000L);
+                } else {
+                    finishBulkSelect("Stopped at " + bulkCount + " (network error). Selection kept so far.");
+                }
+                return;
+            }
+            bulkRetries = 0;
+            TLRPC.messages_Messages res = (TLRPC.messages_Messages) response;
+            int lastId = 0;
+            for (int i = 0; i < res.messages.size(); i++) {
+                TLRPC.Message m = res.messages.get(i);
+                if (m == null || m.id <= 0) {
+                    continue;
+                }
+                lastId = lastId == 0 ? m.id : Math.min(lastId, m.id);
+                if (!(m instanceof TLRPC.TL_messageEmpty)) {
+                    bulkAdd(m.id);
+                }
+            }
+            if (res.messages.isEmpty() || lastId == 0 || (offsetId != 0 && lastId >= offsetId)) {
+                finishBulkSelect(null);
+                return;
+            }
+            if (bulkProgressDialog != null) {
+                bulkProgressDialog.setMessage(total > 0
+                        ? "Found " + bulkCount + " of about " + total + " (" + Math.min(100, bulkCount * 100L / total) + "%). Keep the app open. Cancel stops it."
+                        : "Found " + bulkCount + ". Keep the app open. Cancel stops it.");
+            }
+            bulkLoadPage(tab, lastId, total);
+        }));
+    }
+
+    private void finishBulkSelect(String problem) {
+        bulkLoading = false;
+        if (bulkProgressDialog != null) {
+            try { bulkProgressDialog.dismiss(); } catch (Throwable ignore) {}
+            bulkProgressDialog = null;
+        }
+        java.util.Arrays.sort(bulkIds, 0, bulkCount);
+        int n = 0;
+        for (int i = 0; i < bulkCount; i++) {
+            if (i == 0 || bulkIds[i] != bulkIds[i - 1]) {
+                bulkIds[n++] = bulkIds[i];
+            }
+        }
+        bulkCount = n;
+        if (bulkCount == 0) {
+            bulkSelectionActive = false;
+            android.widget.Toast.makeText(getContext(), problem != null ? problem : "Nothing to select.", android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        bulkSelectionActive = true;
+        if (!isActionModeShowed) {
+            showActionMode(true);
+        }
+        selectedMessagesCountTextView.setNumber(bulkCount, true);
+        deleteItem.setVisibility(View.GONE);
+        if (gotoItem != null) {
+            gotoItem.setVisibility(View.GONE);
+        }
+        updateForwardItem();
+        android.widget.Toast.makeText(getContext(), problem != null ? problem : ("Selected all " + bulkCount + ". Forward sends them in batches of 100."), android.widget.Toast.LENGTH_LONG).show();
+    }
+
+    private int[] bulkIdsForForward() {
+        return java.util.Arrays.copyOf(bulkIds, bulkCount);
+    }
+
     private void selectAllLoadedMedia() {
         int tab = getClosestTab();
         if (tab < 0 || tab >= sharedMediaData.length || sharedMediaData[tab] == null) {
+            return;
+        }
+        if (canBulkSelect(tab) && !bulkSelectionActive && !bulkLoading) {
+            startBulkSelectAll(tab);
+            return;
+        }
+        if (bulkSelectionActive || bulkLoading) {
             return;
         }
         SharedMediaData data = sharedMediaData[tab];
@@ -7941,6 +8131,10 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
             return;
         }
         if (isActionModeShowed) {
+            if (bulkSelectionActive || bulkLoading) {
+                android.widget.Toast.makeText(getContext(), "All items are selected. Close the selection to change it.", android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
             if (selectedMode == TAB_STORIES && !canEditStories()) {
                 return;
             }
