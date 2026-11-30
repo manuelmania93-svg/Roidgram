@@ -2462,7 +2462,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
                     if (messageObject == null) return false;
                     final int loadIndex = messageObject.getDialogId() == dialog_id ? 0 : 1;
                     if (selectedFiles[loadIndex].indexOfKey(messageObject.getId()) < 0) {
-                        if (selectedFiles[0].size() + selectedFiles[1].size() >= 1000) {
+                        if (selectedFiles[0].size() + selectedFiles[1].size() >= Integer.MAX_VALUE) {
                             return false;
                         }
                         selectedFiles[loadIndex].put(messageObject.getId(), messageObject);
@@ -6195,8 +6195,9 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
                     type = MEDIA_POLL;
                 }
                 int oldItemCount;
+                final boolean bulkSelectLoading = selectAllPendingTab == type;
                 int oldMessagesCount = sharedMediaData[type].messages.size();
-                if (adapter != null) {
+                if (adapter != null && !bulkSelectLoading) {
                     oldItemCount = adapter.getItemCount();
                     if (adapter instanceof RecyclerListView.SectionsAdapter) {
                         RecyclerListView.SectionsAdapter sectionsAdapter = (RecyclerListView.SectionsAdapter) adapter;
@@ -6255,7 +6256,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
                 if (selectAllPendingTab == type) {
                     continueSelectAll(type);
                 }
-                if (adapter != null) {
+                if (adapter != null && !(bulkSelectLoading && selectAllPendingTab == type)) {
                     RecyclerListView listView = null;
                     for (int a = 0; a < mediaPages.length; a++) {
                         if (mediaPages[a] != null && mediaPages[a].listView != null && mediaPages[a].listView.getAdapter() == adapter) {
@@ -7845,7 +7846,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
         data.loading = true;
         profileActivity.getMediaDataController().loadMedia(idx == 0 ? dialog_id : mergeDialogId, 100, data.max_id[idx], 0, type, topicId, 1, profileActivity.getClassGuid(), data.requestIndex, null, null, skipPhotos);
         int have = data.messages.size();
-        android.widget.Toast.makeText(getContext(), "Loading " + have + (data.totalCount[0] + data.totalCount[1] > have ? "/" + (data.totalCount[0] + data.totalCount[1]) : "") + "...", android.widget.Toast.LENGTH_SHORT).show();
+        if (have % 1000 < 100) android.widget.Toast.makeText(getContext(), "Loading " + have + (data.totalCount[0] + data.totalCount[1] > have ? "/" + (data.totalCount[0] + data.totalCount[1]) : "") + "...", android.widget.Toast.LENGTH_SHORT).show();
     }
 
     private void selectAllLoadedMedia() {
@@ -7874,7 +7875,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
             if (selectedFiles[loadIndex].indexOfKey(m.getId()) >= 0) {
                 continue;
             }
-            if (selectedFiles[0].size() + selectedFiles[1].size() >= 9999) {
+            if (selectedFiles[0].size() + selectedFiles[1].size() >= Integer.MAX_VALUE) {
                 capped = true;
                 break;
             }
@@ -7898,7 +7899,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
         updateRowsSelection(true);
         String note;
         if (capped) {
-            note = "Selected " + total + " (limit 9999).";
+            note = "Selected " + total + ".";
         } else if (!data.endReached[0]) {
             note = "Selected " + total + " loaded. Scroll down to load more, then tap again.";
         } else {
@@ -7925,7 +7926,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
                     cantDeleteMessagesCount--;
                 }
             } else {
-                if (selectedFiles[0].size() + selectedFiles[1].size() >= 1000) {
+                if (selectedFiles[0].size() + selectedFiles[1].size() >= Integer.MAX_VALUE) {
                     return;
                 }
                 selectedFiles[loadIndex].put(message.getId(), message);
