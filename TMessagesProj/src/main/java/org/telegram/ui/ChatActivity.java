@@ -493,6 +493,7 @@ public class ChatActivity extends BaseFragment implements
     private int selectBetweenEnd;
     private int selectBetweenLoadQuery = -1;
     private int selectBetweenLastCursor = -1;
+    private int selectBetweenRetries;
     private final static int nkactionbarbtn_action_mode_other = 2002;
 
     private final static int nkheaderbtn_show_pinned = 2003;
@@ -20799,9 +20800,20 @@ public class ChatActivity extends BaseFragment implements
         }
         Integer cursor = SelectBetweenPlanner.INSTANCE.cursor(loadedInRange, selectBetweenBegin);
         Integer stop = SelectBetweenPlanner.INSTANCE.stopReason(cursor, selectBetweenBegin, endReached[0], selectBetweenLastCursor, capHit);
+        if (stop != null && stop == SelectBetweenPlanner.STOP_NO_PROGRESS && messagesDict[0].get(selectBetweenBegin) == null && selectBetweenRetries < 4) {
+            // The page may not have been merged into the list yet (or came back empty): ask again before giving up.
+            selectBetweenRetries++;
+            selectBetweenLastCursor = -1;
+            AndroidUtilities.runOnUIThread(this::continueSelectBetweenLoad, 700);
+            return;
+        }
+        if (stop == null) {
+            selectBetweenRetries = 0;
+        }
         if (stop != null) {
             selectBetweenLoading = false;
-            String why = stop == SelectBetweenPlanner.STOP_COMPLETE ? "range complete" : stop == SelectBetweenPlanner.STOP_HISTORY_END ? "reached start of history before the first message" : stop == SelectBetweenPlanner.STOP_CAP ? "cap" : (messagesDict[0].get(selectBetweenBegin) != null ? "range complete" : "stopped early: first message not loaded");
+            selectBetweenRetries = 0;
+            String why = stop == SelectBetweenPlanner.STOP_COMPLETE ? "range complete" : stop == SelectBetweenPlanner.STOP_HISTORY_END ? "reached start of history before the first message" : stop == SelectBetweenPlanner.STOP_CAP ? "cap" : (messagesDict[0].get(selectBetweenBegin) != null ? "range complete" : "stopped early: first message not loaded (oldest loaded id " + cursor + ", first id " + selectBetweenBegin + ")");
             android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + (selectedMessagesIds[0].size() + selectedMessagesIds[1].size()) + ": " + why, android.widget.Toast.LENGTH_LONG).show();
             return;
         }
