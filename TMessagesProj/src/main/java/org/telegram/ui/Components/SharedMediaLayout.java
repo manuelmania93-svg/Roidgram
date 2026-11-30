@@ -7904,6 +7904,8 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
     private int bulkCount;
     private long bulkDialogId;
     private int bulkRetries;
+    private long bulkStartTime;
+    private int bulkStartCount;
     private AlertDialog bulkProgressDialog;
 
     private boolean canBulkSelect(int tab) {
@@ -7925,6 +7927,8 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
                 bulkAdd(selectedFiles[a].keyAt(b));
             }
         }
+        bulkStartCount = bulkCount;
+        bulkStartTime = System.currentTimeMillis();
         final int total = sharedMediaData[tab] != null ? sharedMediaData[tab].totalCount[0] : 0;
         AlertDialog.Builder builder = new AlertDialog.Builder(getContext());
         builder.setTitle("Selecting all");
@@ -8011,12 +8015,39 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
                 return;
             }
             if (bulkProgressDialog != null) {
-                bulkProgressDialog.setMessage(total > 0
-                        ? "Found " + bulkCount + " of about " + total + " (" + Math.min(100, bulkCount * 100L / total) + "%). Keep the app open. Cancel stops it."
-                        : "Found " + bulkCount + ". Keep the app open. Cancel stops it.");
+                bulkProgressDialog.setMessage(bulkProgressText(total));
             }
             bulkLoadPage(tab, lastId, total);
         }));
+    }
+
+    private String bulkProgressText(int total) {
+        StringBuilder sb = new StringBuilder("Found ").append(bulkCount);
+        if (total > 0) {
+            sb.append(" of about ").append(total).append(" (").append(Math.min(100, bulkCount * 100L / total)).append("%)");
+            long elapsed = System.currentTimeMillis() - bulkStartTime;
+            int walked = bulkCount - bulkStartCount;
+            if (walked >= 200 && elapsed >= 10000) {
+                long perMin = walked * 60000L / elapsed;
+                if (perMin > 0) {
+                    long remainingMs = Math.max(0, total - bulkCount) * 60000L / perMin;
+                    sb.append(". ~").append(perMin).append("/min, about ").append(formatBulkDuration(remainingMs)).append(" left");
+                }
+            }
+        }
+        sb.append(". Keep the app open. Cancel stops it.");
+        return sb.toString();
+    }
+
+    private static String formatBulkDuration(long ms) {
+        long min = ms / 60000L;
+        if (min < 1) {
+            return "under a minute";
+        }
+        if (min < 90) {
+            return min + " min";
+        }
+        return (min / 60) + " h " + (min % 60) + " min";
     }
 
     private void finishBulkSelect(String problem) {
