@@ -702,6 +702,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
     private ActionBarMenuItem forwardItem;
     private ActionBarMenuItem gotoItem;
     private ActionBarMenuItem selectAllItem;
+    private int selectAllPendingTab = -1;
     private ActionBarMenuItem pinItem;
     private ActionBarMenuItem unpinItem;
     private int searchItemState;
@@ -2237,7 +2238,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
         actionModeViews.add(selectedMessagesCountTextView);
 
         selectAllItem = new ActionBarMenuItem(context, null, getThemedColor(Theme.key_actionBarActionModeDefaultSelector), getThemedColor(Theme.key_actionBarActionModeDefaultIcon), false);
-        selectAllItem.setIcon(R.drawable.msg_select);
+        selectAllItem.setIcon(R.drawable.baseline_done_all_24_white);
         selectAllItem.setContentDescription("Select all videos");
         selectAllItem.setDuplicateParentStateEnabled(false);
         actionModeLayout.addView(selectAllItem, new LinearLayout.LayoutParams(dp(54), ViewGroup.LayoutParams.MATCH_PARENT));
@@ -6021,6 +6022,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
     }
 
     public boolean closeActionMode() {
+        selectAllPendingTab = -1;
         return closeActionMode(true);
     }
 
@@ -6249,6 +6251,9 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
                 if (!fromStart && loadIndex == 0 && sharedMediaData[type].endReached[loadIndex] && mergeDialogId != 0) {
                     sharedMediaData[type].loading = true;
                     profileActivity.getMediaDataController().loadMedia(mergeDialogId, 50, sharedMediaData[type].max_id[1], 0, type, topicId, 1, profileActivity.getClassGuid(), sharedMediaData[type].requestIndex, null, null, skipPhotos);
+                }
+                if (selectAllPendingTab == type) {
+                    continueSelectAll(type);
                 }
                 if (adapter != null) {
                     RecyclerListView listView = null;
@@ -7817,12 +7822,43 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
      * Selects every media item of the open tab that is already loaded. On the photo/video tab only
      * videos are selected. Telegram caps one selection at 1000 messages, so that is the limit here too.
      */
+    private void continueSelectAll(int tab) {
+        SharedMediaData data = sharedMediaData[tab];
+        if (data.endReached[0] && (mergeDialogId == 0 || data.endReached[1])) {
+            selectAllPendingTab = -1;
+            selectAllLoadedMedia();
+            return;
+        }
+        if (data.loading) {
+            return;
+        }
+        int type = tab;
+        if (tab == TAB_PHOTOVIDEO) {
+            type = MEDIA_PHOTOVIDEO;
+            if (sharedMediaData[0].filterType == FILTER_PHOTOS_ONLY) {
+                type = MediaDataController.MEDIA_PHOTOS_ONLY;
+            } else if (sharedMediaData[0].filterType == FILTER_VIDEOS_ONLY) {
+                type = MediaDataController.MEDIA_VIDEOS_ONLY;
+            }
+        }
+        int idx = !data.endReached[0] ? 0 : 1;
+        data.loading = true;
+        profileActivity.getMediaDataController().loadMedia(idx == 0 ? dialog_id : mergeDialogId, 100, data.max_id[idx], 0, type, topicId, 1, profileActivity.getClassGuid(), data.requestIndex, null, null, skipPhotos);
+        int have = data.messages.size();
+        android.widget.Toast.makeText(getContext(), "Loading " + have + (data.totalCount[0] + data.totalCount[1] > have ? "/" + (data.totalCount[0] + data.totalCount[1]) : "") + "...", android.widget.Toast.LENGTH_SHORT).show();
+    }
+
     private void selectAllLoadedMedia() {
         int tab = getClosestTab();
         if (tab < 0 || tab >= sharedMediaData.length || sharedMediaData[tab] == null) {
             return;
         }
         SharedMediaData data = sharedMediaData[tab];
+        if (selectAllPendingTab != tab && (!data.endReached[0] || (mergeDialogId != 0 && !data.endReached[1]))) {
+            selectAllPendingTab = tab;
+            continueSelectAll(tab);
+            return;
+        }
         ArrayList<MessageObject> list = new ArrayList<>(data.messages);
         int added = 0;
         boolean capped = false;
@@ -7838,7 +7874,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
             if (selectedFiles[loadIndex].indexOfKey(m.getId()) >= 0) {
                 continue;
             }
-            if (selectedFiles[0].size() + selectedFiles[1].size() >= 1000) {
+            if (selectedFiles[0].size() + selectedFiles[1].size() >= 9999) {
                 capped = true;
                 break;
             }
@@ -7862,7 +7898,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
         updateRowsSelection(true);
         String note;
         if (capped) {
-            note = "Selected " + total + " (Telegram allows up to 1000 at once).";
+            note = "Selected " + total + " (limit 9999).";
         } else if (!data.endReached[0]) {
             note = "Selected " + total + " loaded. Scroll down to load more, then tap again.";
         } else {
