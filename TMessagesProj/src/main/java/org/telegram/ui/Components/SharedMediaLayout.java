@@ -704,6 +704,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
     private ActionBarMenuItem selectAllItem;
     private int selectAllPendingTab = -1;
     private int selectAllBulkPages;
+    private int selectAllStalls;
     private ActionBarMenuItem pinItem;
     private ActionBarMenuItem unpinItem;
     private int searchItemState;
@@ -7847,6 +7848,27 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
         data.loading = true;
         profileActivity.getMediaDataController().loadMedia(idx == 0 ? dialog_id : mergeDialogId, 100, data.max_id[idx], 0, type, topicId, 1, profileActivity.getClassGuid(), data.requestIndex, null, null, skipPhotos);
         int have = data.messages.size();
+        final int watchTab = tab;
+        final int watchHave = have;
+        final int watchReq = data.requestIndex;
+        AndroidUtilities.runOnUIThread(() -> {
+            // A dropped answer (flood wait, network hiccup) would leave loading=true forever and stall select-all.
+            if (selectAllPendingTab != watchTab || sharedMediaData[watchTab] == null) {
+                return;
+            }
+            SharedMediaData d = sharedMediaData[watchTab];
+            if (d.loading && d.messages.size() == watchHave && d.requestIndex == watchReq && !d.endReached[0]) {
+                selectAllStalls++;
+                if (selectAllStalls > 40) {
+                    selectAllPendingTab = -1;
+                    d.loading = false;
+                    android.widget.Toast.makeText(getContext(), "Select all stopped at " + watchHave + ": Telegram stopped answering. Tap select all again to continue.", android.widget.Toast.LENGTH_LONG).show();
+                    return;
+                }
+                d.loading = false;
+                continueSelectAll(watchTab);
+            }
+        }, 7000);
         if (selectAllBulkPages % 5 == 0 || have <= 100) android.widget.Toast.makeText(getContext(), "Loading " + have + (data.totalCount[0] + data.totalCount[1] > have ? "/" + (data.totalCount[0] + data.totalCount[1]) : "") + "...", android.widget.Toast.LENGTH_SHORT).show();
     }
 
@@ -7859,6 +7881,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
         if (selectAllPendingTab != tab && (!data.endReached[0] || (mergeDialogId != 0 && !data.endReached[1]))) {
             selectAllPendingTab = tab;
             selectAllBulkPages = 0;
+            selectAllStalls = 0;
             continueSelectAll(tab);
             return;
         }
