@@ -5397,9 +5397,10 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
                         if (message != null) {
                             profileActivity.getSendMessagesHelper().sendMessage(SendMessagesHelper.SendMessageParams.of(message.toString(), did, null, null, null, true, null, null, null, true, 0, 0, null, false));
                         }
-                        profileActivity.getSendMessagesHelper().forwardIdsInBatches(src, bulk, 0, did, id == forward_noquote);
+                        // Bulk forward always hides the original sender (drop_author) - Manuel's default.
+                        profileActivity.getSendMessagesHelper().forwardIdsInBatches(src, bulk, 0, did, true);
                     }
-                    android.widget.Toast.makeText(getContext(), "Forwarding " + bulk.length + " in batches of 100.", android.widget.Toast.LENGTH_LONG).show();
+                    android.widget.Toast.makeText(getContext(), "Forwarding " + bulk.length + " in batches of 100, sender hidden.", android.widget.Toast.LENGTH_LONG).show();
                     fragment1.finishFragment();
                     return true;
                 }
