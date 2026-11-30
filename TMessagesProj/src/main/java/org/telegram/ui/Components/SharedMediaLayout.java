@@ -703,6 +703,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
     private ActionBarMenuItem gotoItem;
     private ActionBarMenuItem selectAllItem;
     private int selectAllPendingTab = -1;
+    private int selectAllBulkPages;
     private ActionBarMenuItem pinItem;
     private ActionBarMenuItem unpinItem;
     private int searchItemState;
@@ -6195,7 +6196,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
                     type = MEDIA_POLL;
                 }
                 int oldItemCount;
-                final boolean bulkSelectLoading = selectAllPendingTab == type;
+                final boolean bulkSelectLoading = selectAllPendingTab == type && (++selectAllBulkPages % 8 != 0);
                 int oldMessagesCount = sharedMediaData[type].messages.size();
                 if (adapter != null && !bulkSelectLoading) {
                     oldItemCount = adapter.getItemCount();
@@ -7846,7 +7847,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
         data.loading = true;
         profileActivity.getMediaDataController().loadMedia(idx == 0 ? dialog_id : mergeDialogId, 100, data.max_id[idx], 0, type, topicId, 1, profileActivity.getClassGuid(), data.requestIndex, null, null, skipPhotos);
         int have = data.messages.size();
-        if (have % 1000 < 100) android.widget.Toast.makeText(getContext(), "Loading " + have + (data.totalCount[0] + data.totalCount[1] > have ? "/" + (data.totalCount[0] + data.totalCount[1]) : "") + "...", android.widget.Toast.LENGTH_SHORT).show();
+        if (selectAllBulkPages % 5 == 0 || have <= 100) android.widget.Toast.makeText(getContext(), "Loading " + have + (data.totalCount[0] + data.totalCount[1] > have ? "/" + (data.totalCount[0] + data.totalCount[1]) : "") + "...", android.widget.Toast.LENGTH_SHORT).show();
     }
 
     private void selectAllLoadedMedia() {
@@ -7857,6 +7858,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
         SharedMediaData data = sharedMediaData[tab];
         if (selectAllPendingTab != tab && (!data.endReached[0] || (mergeDialogId != 0 && !data.endReached[1]))) {
             selectAllPendingTab = tab;
+            selectAllBulkPages = 0;
             continueSelectAll(tab);
             return;
         }
