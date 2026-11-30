@@ -20808,6 +20808,14 @@ public class ChatActivity extends BaseFragment implements
             AndroidUtilities.runOnUIThread(this::continueSelectBetweenLoad, 700);
             return;
         }
+        if (stop != null && stop == SelectBetweenPlanner.STOP_NO_PROGRESS && messagesDict[0].get(selectBetweenBegin) == null
+                && !DialogObject.isEncryptedDialog(dialog_id) && chatMode == 0 && !selectBetweenFetching) {
+            // Paging does not reach the first message. Fetch the id range directly, 100 ids per request.
+            selectBetweenFetching = true;
+            android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Paging stalled at " + cursor + ". Fetching ids " + selectBetweenBegin + " to " + selectBetweenEnd + " directly...", android.widget.Toast.LENGTH_LONG).show();
+            selectBetweenFetchStep(selectBetweenBegin, selectBetweenEnd, 0);
+            return;
+        }
         if (stop == null) {
             selectBetweenRetries = 0;
         }
@@ -20827,6 +20835,100 @@ public class ChatActivity extends BaseFragment implements
         selectBetweenLoadQuery = lastLoadIndex;
         waitingForLoad.add(lastLoadIndex);
         getMessagesController().loadMessages(dialog_id, mergeDialogId, false, 100, cursor, 0, true, cursorDate, classGuid, 1, 0, chatMode, threadMessageId, replyMaxReadId, lastLoadIndex++, isTopic);
+    }
+
+    private boolean selectBetweenFetching;
+
+    // Select-between fallback: ask the server for the message ids between the two anchors in blocks of 100.
+    private void selectBetweenFetchStep(final int next, final int end, final int steps) {
+        final int total = selectedMessagesIds[0].size() + selectedMessagesIds[1].size();
+        if (!selectBetweenLoading || !actionBar.isActionModeShowed() || total == 0) {
+            selectBetweenLoading = false;
+            selectBetweenFetching = false;
+            return;
+        }
+        if (next >= end) {
+            selectBetweenLoading = false;
+            selectBetweenFetching = false;
+            updateActionModeTitle();
+            updateVisibleRows();
+            android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + total + ": range complete (fetched by id).", android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        final int last = Math.min(end - 1, next + 99);
+        final ArrayList<Integer> ids = new ArrayList<>();
+        for (int i = next; i <= last; i++) {
+            if (i > 0 && selectedMessagesIds[0].indexOfKey(i) < 0) {
+                ids.add(i);
+            }
+        }
+        if (ids.isEmpty()) {
+            selectBetweenFetchStep(last + 1, end, steps);
+            return;
+        }
+        final TLObject req;
+        if (ChatObject.isChannel(currentChat)) {
+            TLRPC.TL_channels_getMessages r = new TLRPC.TL_channels_getMessages();
+            r.channel = getMessagesController().getInputChannel(currentChat.id);
+            r.id.addAll(ids);
+            req = r;
+        } else {
+            TLRPC.TL_messages_getMessages r = new TLRPC.TL_messages_getMessages();
+            r.id.addAll(ids);
+            req = r;
+        }
+        getConnectionsManager().sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+            if (!selectBetweenLoading) {
+                selectBetweenFetching = false;
+                return;
+            }
+            if (error != null) {
+                if (error.text != null && error.text.startsWith("FLOOD_WAIT_")) {
+                    int wait = Math.max(1, Utilities.parseInt(error.text.substring("FLOOD_WAIT_".length())));
+                    android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Telegram asks to wait " + wait + " s. Selecting continues automatically.", android.widget.Toast.LENGTH_LONG).show();
+                    AndroidUtilities.runOnUIThread(() -> selectBetweenFetchStep(next, end, steps), (wait + 1) * 1000L);
+                } else if (steps >= 0 && selectBetweenRetries++ < 6) {
+                    AndroidUtilities.runOnUIThread(() -> selectBetweenFetchStep(next, end, steps), 1500);
+                } else {
+                    selectBetweenLoading = false;
+                    selectBetweenFetching = false;
+                    android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + total + ": stopped at id " + next + " (network error).", android.widget.Toast.LENGTH_LONG).show();
+                }
+                return;
+            }
+            TLRPC.messages_Messages res = (TLRPC.messages_Messages) response;
+            getMessagesController().putUsers(res.users, false);
+            getMessagesController().putChats(res.chats, false);
+            for (int i = 0; i < res.messages.size(); i++) {
+                TLRPC.Message m = res.messages.get(i);
+                if (m == null || m instanceof TLRPC.TL_messageEmpty || m.id <= selectBetweenBegin || m.id >= end) {
+                    continue;
+                }
+                if (selectedMessagesIds[0].indexOfKey(m.id) >= 0) {
+                    continue;
+                }
+                m.dialog_id = dialog_id;
+                MessageObject mo = new MessageObject(currentAccount, m, false, false);
+                int type = getMessageType(mo);
+                if (type == MESSAGE_TYPE_INVALID || type == MESSAGE_TYPE_SERVICE || type == MESSAGE_TYPE_SEND_ERROR_TEXT) {
+                    continue;
+                }
+                if (selectedMessagesIds[0].size() + selectedMessagesIds[1].size() >= MAX_SELECTED_MESSAGES) {
+                    selectBetweenLoading = false;
+                    selectBetweenFetching = false;
+                    updateActionModeTitle();
+                    android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + (selectedMessagesIds[0].size() + selectedMessagesIds[1].size()) + ": limit.", android.widget.Toast.LENGTH_LONG).show();
+                    return;
+                }
+                addToSelectedMessages(mo, true, false);
+            }
+            selectBetweenRetries = 0;
+            updateActionModeTitle();
+            if (steps % 10 == 9) {
+                android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + (selectedMessagesIds[0].size() + selectedMessagesIds[1].size()) + " so far (id " + last + " of " + end + ")", android.widget.Toast.LENGTH_SHORT).show();
+            }
+            selectBetweenFetchStep(last + 1, end, steps + 1);
+        }));
     }
 
     private void addToSelectedMessages(MessageObject messageObject, boolean outside) {
