@@ -20798,9 +20798,11 @@ public class ChatActivity extends BaseFragment implements
             }
         }
         Integer cursor = SelectBetweenPlanner.INSTANCE.cursor(loadedInRange, selectBetweenBegin);
-        Integer stop = SelectBetweenPlanner.INSTANCE.stopReason(cursor, selectBetweenBegin, forwardEndReached[0], selectBetweenLastCursor, capHit);
+        Integer stop = SelectBetweenPlanner.INSTANCE.stopReason(cursor, selectBetweenBegin, endReached[0], selectBetweenLastCursor, capHit);
         if (stop != null) {
             selectBetweenLoading = false;
+            String why = stop == SelectBetweenPlanner.STOP_COMPLETE ? "range complete" : stop == SelectBetweenPlanner.STOP_HISTORY_END ? "reached start of history before the first message" : stop == SelectBetweenPlanner.STOP_CAP ? "cap" : (messagesDict[0].get(selectBetweenBegin) != null ? "range complete" : "stopped early: first message not loaded");
+            android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + (selectedMessagesIds[0].size() + selectedMessagesIds[1].size()) + ": " + why, android.widget.Toast.LENGTH_LONG).show();
             return;
         }
         selectBetweenLastCursor = cursor;
