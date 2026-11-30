@@ -464,7 +464,7 @@ public class ChatActivity extends BaseFragment implements
 
     private MessageMenuStatus lastMessageMenuStatus = new MessageMenuStatus(false, false, false, false, false, false, false, false, false);
     // Roidgram: upstream capped multi-select at 1000; raised. Forwards chunk at 100/request (SendMessagesHelper), deletes send one request (see commit msg).
-    private static final int MAX_SELECTED_MESSAGES = 10_000;
+    private static final int MAX_SELECTED_MESSAGES = Integer.MAX_VALUE;
     private static final int PLUGIN_MESSAGE_MENU_OPTION_BASE = 0x70000000;
     private static final int PLUGIN_CHAT_ACTION_MENU_OPTION_BASE = 0x71000000;
     private static final int PLUGIN_CHAT_ACTION_MENU_GAP_ID = 0x71fffffe;
@@ -20811,7 +20811,7 @@ public class ChatActivity extends BaseFragment implements
         }
         selectBetweenLoadQuery = lastLoadIndex;
         waitingForLoad.add(lastLoadIndex);
-        getMessagesController().loadMessages(dialog_id, mergeDialogId, false, 50, cursor, 0, true, cursorDate, classGuid, 1, 0, chatMode, threadMessageId, replyMaxReadId, lastLoadIndex++, isTopic);
+        getMessagesController().loadMessages(dialog_id, mergeDialogId, false, 100, cursor, 0, true, cursorDate, classGuid, 1, 0, chatMode, threadMessageId, replyMaxReadId, lastLoadIndex++, isTopic);
     }
 
     private void addToSelectedMessages(MessageObject messageObject, boolean outside) {
