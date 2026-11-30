@@ -668,6 +668,7 @@ public class ChatActivity extends BaseFragment implements
     private ChatNotificationsPopupWrapper chatNotificationsPopupWrapper;
     // private ChatActivitySideControlsButtonsLayout topButtonsLayout;
     private ChatActivitySideControlsButtonsLayout sideControlsButtonsLayout;
+    private ChatActivitySideControlsButtonsLayout sideControlsTopLayout;
     private boolean pagedownButtonShowedByScroll;
     private int reactionsMentionCount;
     private int pollVotesMentionCount;
@@ -7898,6 +7899,13 @@ public class ChatActivity extends BaseFragment implements
         {
             final int indexToAdd = chatActivityFadeView != null ? contentView.indexOfChild(chatActivityFadeView) : -1;
             contentView.addView(sideControlsButtonsLayout, indexToAdd, LayoutHelper.createFrame(57, 300, Gravity.RIGHT | Gravity.BOTTOM));
+            // Roidgram: the "go to first message" button sits at the top right, just under the header.
+            sideControlsTopLayout = new ChatActivitySideControlsButtonsLayout(context, resourceProvider, blurredBackgroundColorProvider, glassBackgroundDrawableFactory);
+            sideControlsTopLayout.setGravity(Gravity.LEFT | Gravity.TOP);
+            sideControlsTopLayout.setOnClickListener(this::onSideControlButtonOnClick);
+            FrameLayout.LayoutParams topLp = LayoutHelper.createFrame(57, 70, Gravity.RIGHT | Gravity.TOP);
+            topLp.topMargin = ActionBar.getCurrentActionBarHeight() + AndroidUtilities.statusBarHeight + AndroidUtilities.dp(8);
+            contentView.addView(sideControlsTopLayout, indexToAdd, topLp);
         }
 
         updateMessageListAccessibilityVisibility();
@@ -18621,7 +18629,7 @@ public class ChatActivity extends BaseFragment implements
         }
 
         sideControlsButtonsLayout.showButton(ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_DOWN, show, animated);
-        sideControlsButtonsLayout.showButton(ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_UP, show && chatMode == 0, animated);
+        if (sideControlsTopLayout != null) sideControlsTopLayout.showButton(ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_UP, show && chatMode == 0, animated);
     }
 
     private void updateSearchUpDownButtonVisibility(boolean animated) {
@@ -48596,7 +48604,15 @@ public class ChatActivity extends BaseFragment implements
             selectBetweenEnd = ids.get(ids.size() - 1);
             selectBetweenLastCursor = -1;
             selectBetweenLoading = true;
-            continueSelectBetweenLoad();
+            if (chatMode == 0 && currentChat != null && ChatObject.isChannel(currentChat) && !selectBetweenFetching) {
+                // Whole range at once: fetch the ids between the anchors directly (100 per request), no paging walk.
+                selectBetweenAddLoadedInRange();
+                selectBetweenFetching = true;
+                android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selecting everything between " + selectBetweenBegin + " and " + selectBetweenEnd + "...", android.widget.Toast.LENGTH_SHORT).show();
+                selectBetweenFetchStep(selectBetweenBegin, selectBetweenEnd, 0);
+            } else {
+                continueSelectBetweenLoad();
+            }
         } else if (id == nkheaderbtn_zibi) {
             getMessageHelper().createDeleteHistoryAlert(ChatActivity.this, currentChat, forumTopic, mergeDialogId, themeDelegate);
         } else if (id == nkbtn_clearDeleted) {
