@@ -539,6 +539,70 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     private ActionBarMenuItem optionsItem;
     private ActionBarMenuItem speedItem;
     public static boolean switchingTheme;
+    private int chatStatsPolls;
+
+    private void showChatStats() {
+        final MessagesController mc = getMessagesController();
+        boolean more = false;
+        if (!mc.isDialogsEndReached(0)) { mc.loadDialogs(0, -1, 100, false); more = true; }
+        if (!mc.isDialogsEndReached(1)) { mc.loadDialogs(1, -1, 100, false); more = true; }
+        if (more && chatStatsPolls < 90) {
+            chatStatsPolls++;
+            if (getParentActivity() != null) {
+                android.widget.Toast.makeText(getParentActivity(), "Loading all chats... " + mc.getAllDialogs().size(), android.widget.Toast.LENGTH_SHORT).show();
+            }
+            AndroidUtilities.runOnUIThread(this::showChatStats, 1200);
+            return;
+        }
+        chatStatsPolls = 0;
+        int pubChannels = 0, privChannels = 0, pubGroups = 0, privGroups = 0, users = 0, bots = 0, secret = 0, archived = 0;
+        int notInChannels = 0, notInGroups = 0, unknown = 0;
+        for (TLRPC.Dialog d : new ArrayList<>(mc.getAllDialogs())) {
+            if (d == null || d instanceof TLRPC.TL_dialogFolder) continue;
+            if (d.folder_id == 1) archived++;
+            long id = d.id;
+            if (DialogObject.isEncryptedDialog(id)) { secret++; continue; }
+            if (id > 0) {
+                TLRPC.User u = mc.getUser(id);
+                if (u == null) { unknown++; continue; }
+                if (UserObject.isUserSelf(u) || UserObject.isReplyUser(u)) continue;
+                if (u.bot) bots++; else users++;
+            } else {
+                TLRPC.Chat c = mc.getChat(-id);
+                if (c == null) { unknown++; continue; }
+                boolean channel = ChatObject.isChannel(c) && !c.megagroup;
+                if (ChatObject.isNotInChat(c)) {
+                    if (channel) notInChannels++; else notInGroups++;
+                    continue;
+                }
+                boolean pub = !TextUtils.isEmpty(ChatObject.getPublicUsername(c));
+                if (channel) { if (pub) pubChannels++; else privChannels++; }
+                else { if (pub) pubGroups++; else privGroups++; }
+            }
+        }
+        int channels = pubChannels + privChannels, groups = pubGroups + privGroups;
+        StringBuilder sb = new StringBuilder();
+        sb.append("You are a member of:\n");
+        sb.append("Channels: ").append(channels).append(" (public ").append(pubChannels).append(", private ").append(privChannels).append(")\n");
+        sb.append("Groups: ").append(groups).append(" (public ").append(pubGroups).append(", private ").append(privGroups).append(")\n");
+        sb.append("Private chats: ").append(users).append("\n");
+        sb.append("Bots: ").append(bots).append("\n");
+        if (secret > 0) sb.append("Secret chats: ").append(secret).append("\n");
+        sb.append("\nTotal: ").append(channels + groups + users + bots + secret);
+        sb.append("\nIn archive: ").append(archived);
+        if (notInChannels + notInGroups > 0) {
+            sb.append("\n\nNot a member any more (left, removed or banned, still in the list): ")
+              .append(notInChannels).append(" channels, ").append(notInGroups).append(" groups");
+        }
+        if (unknown > 0) sb.append("\n\nCould not read details of ").append(unknown).append(" chats.");
+        if (getParentActivity() == null) return;
+        AlertDialog.Builder b = new AlertDialog.Builder(getParentActivity());
+        b.setTitle("Chat statistics");
+        b.setMessage(sb.toString());
+        b.setPositiveButton(getString(R.string.OK), null);
+        showDialog(b.create());
+    }
+
     private ActionBarMenuItem doneItem;
     private ProxyDrawable proxyDrawable;
     private ActionBarMenuSubItem proxyMenuSubItem;
@@ -3430,6 +3494,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         fragmentSearchField.setPivotX(0);
         fragmentSearchField.setPivotY(0);
         if (initialDialogsType == DIALOGS_TYPE_DEFAULT) {
+            ActionBarMenuItem chatStatsItem = menu.addItem(-48, R.drawable.msg_stats);
+            chatStatsItem.setContentDescription("Chat statistics");
+            chatStatsItem.setOnClickListener(v -> showChatStats());
             speedItem = menu.addItem(-47, R.drawable.avd_speed);
             AndroidUtilities.removeFromParent(speedItem);
             speedItem.setOnClickListener(v -> showDialog(new PremiumFeatureBottomSheet(DialogsActivity.this, PremiumPreviewFragment.PREMIUM_FEATURE_DOWNLOAD_SPEED, true)));
