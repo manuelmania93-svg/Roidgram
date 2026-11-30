@@ -534,6 +534,7 @@ public class ChatActivity extends BaseFragment implements
     private final static int nkbtn_ai_chat = 2042;
     private final static int nkbtn_clearDeleted = 2100;
     private final static int nkbtn_viewDeleted = 2101;
+    private final static int nkbtn_select_all = 2102;
 
     public int shareAlertDebugMode = DEBUG_SHARE_ALERT_MODE_NORMAL;
     public boolean shareAlertDebugTopicsSlowMotion;
@@ -1337,6 +1338,7 @@ public class ChatActivity extends BaseFragment implements
     private boolean startedTrackingSlidingView;
 
     private boolean canShowPagedownButton;
+    private boolean canShowPageupButton;
     private TextSelectionHint textSelectionHint;
     private boolean textSelectionHintWasShowed;
     private float lastTouchY;
@@ -5101,6 +5103,8 @@ public class ChatActivity extends BaseFragment implements
             boolean addedSettings = false;
             if (NaConfig.INSTANCE.getChatMenuItemToBeginning().Bool()) headerItem.lazilyAddSubItem(to_the_beginning, R.drawable.ic_upward, getString(R.string.ToTheBeginning));
             if (NaConfig.INSTANCE.getChatMenuItemGoToMessage().Bool()) headerItem.lazilyAddSubItem(to_the_message, R.drawable.msg_go_up, getString(R.string.ToTheMessage));
+            // Roidgram: select every message in this chat/topic from the overflow menu.
+            headerItem.lazilyAddSubItem(nkbtn_select_all, R.drawable.msg_select_remix, LocaleController.getString(R.string.SelectAll));
             if (NaConfig.INSTANCE.getShowAddToBookmark().Bool()) {
                 bookmarksItem = headerItem.lazilyAddSubItem(nkbtn_bookmarks_manager, R.drawable.msg_fave, getString(R.string.BookmarksManager));
                 headerItem.setSubItemShown(nkbtn_bookmarks_manager, BookmarksHelper.getBookmarkedMessageIds(currentAccount, dialog_id).length > 0);
@@ -7615,7 +7619,8 @@ public class ChatActivity extends BaseFragment implements
                 if (firstVisibleItem != RecyclerView.NO_POSITION) {
                     int totalItemCount = chatAdapter.getItemCount();
                     if (firstVisibleItem == 0 && forwardEndReached[0]) {
-                        if (dy >= 0) {
+                        // Roidgram: at the very bottom only the go-down button hides; the go-up button stays.
+                        if (canShowPagedownButton) {
                             canShowPagedownButton = false;
                             updatePagedownButtonVisibility(true);
                         }
@@ -7623,26 +7628,23 @@ public class ChatActivity extends BaseFragment implements
                         final boolean isPageDownButtonVisible = sideControlsButtonsLayout.isButtonVisible(
                             ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_DOWN);
 
-                        if (dy > 0) {
-                            if (!isPageDownButtonVisible) {
-                                totalDy += dy;
-                                if (totalDy > scrollValue) {
-                                    totalDy = 0;
-                                    canShowPagedownButton = true;
-                                    updatePagedownButtonVisibility(true);
-                                    pagedownButtonShowedByScroll = true;
-                                }
-                            }
-                        } else {
-                            if (pagedownButtonShowedByScroll && isPageDownButtonVisible) {
-                                totalDy += dy;
-                                if (totalDy < -scrollValue) {
-                                    canShowPagedownButton = false;
-                                    updatePagedownButtonVisibility(true);
-                                    totalDy = 0;
-                                }
+                        // Roidgram: enough scroll in EITHER direction shows the buttons; scrolling back
+                        // down no longer hides them (only reaching the bottom does).
+                        if (!isPageDownButtonVisible && dy != 0) {
+                            totalDy += dy;
+                            if (Math.abs(totalDy) > scrollValue) {
+                                totalDy = 0;
+                                canShowPagedownButton = true;
+                                updatePagedownButtonVisibility(true);
+                                pagedownButtonShowedByScroll = true;
                             }
                         }
+                    }
+                    // Roidgram: the go-up button tracks "not at the top of the history".
+                    boolean atTopNow = endReached[0] && chatLayoutManager.findLastVisibleItemPosition() >= chatAdapter.getItemCount() - 1;
+                    if (atTopNow == canShowPageupButton) {
+                        canShowPageupButton = !atTopNow;
+                        updatePagedownButtonVisibility(true);
                     }
                 }
                 invalidateMessagesVisiblePart();
@@ -7903,8 +7905,8 @@ public class ChatActivity extends BaseFragment implements
             sideControlsTopLayout = new ChatActivitySideControlsButtonsLayout(context, resourceProvider, blurredBackgroundColorProvider, glassBackgroundDrawableFactory);
             sideControlsTopLayout.setGravity(Gravity.LEFT | Gravity.TOP);
             sideControlsTopLayout.setOnClickListener(this::onSideControlButtonOnClick);
-            FrameLayout.LayoutParams topLp = LayoutHelper.createFrame(57, 70, Gravity.RIGHT | Gravity.TOP);
-            topLp.topMargin = ActionBar.getCurrentActionBarHeight() + AndroidUtilities.statusBarHeight + AndroidUtilities.dp(8);
+            FrameLayout.LayoutParams topLp = LayoutHelper.createFrame(57, 56, Gravity.RIGHT | Gravity.TOP);
+            topLp.topMargin = ActionBar.getCurrentActionBarHeight() + AndroidUtilities.statusBarHeight;
             contentView.addView(sideControlsTopLayout, indexToAdd, topLp);
         }
 
@@ -11294,6 +11296,8 @@ public class ChatActivity extends BaseFragment implements
 
         if (currentEncryptedChat == null && !noforward) {
             actionModeOtherItem.addSubItem(nkbtn_forward_noquote, R.drawable.msg_forward_noquote, LocaleController.getString(R.string.NoQuoteForward));
+            // Roidgram: select every message in this chat/topic while already in selection mode.
+            actionModeOtherItem.addSubItem(nkbtn_select_all, R.drawable.msg_select_remix, LocaleController.getString(R.string.SelectAll));
         }
         actionModeOtherItem.addSubItem(nkbtn_translate, LlmConfig.llmIsDefaultProvider() ? R.drawable.magic_stick : R.drawable.ic_translate, LocaleController.getString(R.string.Translate));
         actionModeOtherItem.addSubItem(nkbtn_sharemessage, R.drawable.msg_shareout, LocaleController.getString(R.string.ShareMessages));
@@ -18616,7 +18620,8 @@ public class ChatActivity extends BaseFragment implements
         if (sideControlsButtonsLayout == null) {
             return;
         }
-        boolean show = canShowPagedownButton && !hasTextSelection() && !chatActivityEnterView.isRecordingAudioVideo() && !isInsideContainer && (!searching || getMediaDataController().searchResultMessages.isEmpty());
+        boolean base = !hasTextSelection() && !chatActivityEnterView.isRecordingAudioVideo() && !isInsideContainer && (!searching || getMediaDataController().searchResultMessages.isEmpty());
+        boolean show = canShowPagedownButton && base;
         if (show) {
             if (animated && ((openAnimationStartTime == 0 && !isFeedSearch()) || (openAnimationStartTime != 0 && SystemClock.elapsedRealtime() < openAnimationStartTime + 150))) {
                 animated = false;
@@ -18629,7 +18634,8 @@ public class ChatActivity extends BaseFragment implements
         }
 
         sideControlsButtonsLayout.showButton(ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_DOWN, show, animated);
-        if (sideControlsTopLayout != null) sideControlsTopLayout.showButton(ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_UP, show && chatMode == 0, animated);
+        // Roidgram: the up button stays visible whenever not at the top of the history, either scroll direction.
+        if (sideControlsTopLayout != null) sideControlsTopLayout.showButton(ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_UP, (canShowPagedownButton || canShowPageupButton) && base && chatMode == 0, animated);
     }
 
     private void updateSearchUpDownButtonVisibility(boolean animated) {
@@ -20849,6 +20855,7 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private boolean selectBetweenFetching;
+    private boolean selectAllLoading;
 
     // Select-between fallback: ask the server for the message ids between the two anchors in blocks of 100.
     private void selectBetweenFetchStep(final int next, final int end, final int steps) {
@@ -21009,6 +21016,227 @@ public class ChatActivity extends BaseFragment implements
                 android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + (selectedMessagesIds[0].size() + selectedMessagesIds[1].size()) + " so far...", android.widget.Toast.LENGTH_SHORT).show();
             }
             selectBetweenHistoryStep(minId, pages + 1);
+        }));
+    }
+
+
+    // Roidgram: select-between for forum topics and comment threads. Walks the thread's own
+    // replies (messages.getReplies on the topic/thread message) from the end anchor down to
+    // the first anchor, 100 per request, FLOOD_WAIT aware. The channel id-range fetch used
+    // for whole channels is not thread-scoped, so it must not run in a topic.
+    private void selectBetweenTopicStep(final int offsetId, final int pages) {
+        final int total = selectedMessagesIds[0].size() + selectedMessagesIds[1].size();
+        if (!selectBetweenLoading || !actionBar.isActionModeShowed() || total == 0) {
+            selectBetweenLoading = false;
+            selectBetweenFetching = false;
+            return;
+        }
+        TLRPC.TL_messages_getReplies req = new TLRPC.TL_messages_getReplies();
+        req.peer = getMessagesController().getInputPeer(dialog_id);
+        req.msg_id = (int) threadMessageId;
+        req.offset_id = offsetId;
+        req.add_offset = -100;
+        req.limit = 100;
+        req.min_id = selectBetweenBegin;
+        getConnectionsManager().sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+            if (!selectBetweenLoading) {
+                selectBetweenFetching = false;
+                return;
+            }
+            if (error != null || !(response instanceof TLRPC.messages_Messages)) {
+                if (error != null && error.text != null && error.text.startsWith("FLOOD_WAIT_")) {
+                    int wait = Math.max(1, Utilities.parseInt(error.text.substring("FLOOD_WAIT_".length())));
+                    android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Telegram asks to wait " + wait + " s. Selecting continues automatically.", android.widget.Toast.LENGTH_LONG).show();
+                    AndroidUtilities.runOnUIThread(() -> selectBetweenTopicStep(offsetId, pages), (wait + 1) * 1000L);
+                } else if (selectBetweenRetries++ < 6) {
+                    AndroidUtilities.runOnUIThread(() -> selectBetweenTopicStep(offsetId, pages), 1500);
+                } else {
+                    selectBetweenLoading = false;
+                    selectBetweenFetching = false;
+                    android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + total + ": stopped (network error).", android.widget.Toast.LENGTH_LONG).show();
+                }
+                return;
+            }
+            TLRPC.messages_Messages res = (TLRPC.messages_Messages) response;
+            getMessagesController().putUsers(res.users, false);
+            getMessagesController().putChats(res.chats, false);
+            int minId = Integer.MAX_VALUE;
+            int added = 0;
+            for (int i = 0; i < res.messages.size(); i++) {
+                TLRPC.Message m = res.messages.get(i);
+                if (m == null) {
+                    continue;
+                }
+                if (!(m instanceof TLRPC.TL_messageEmpty)) {
+                    minId = Math.min(minId, m.id);
+                }
+                if (m instanceof TLRPC.TL_messageEmpty || m.id <= selectBetweenBegin || m.id >= selectBetweenEnd || selectedMessagesIds[0].indexOfKey(m.id) >= 0 || selectedMessagesIds[1].indexOfKey(m.id) >= 0) {
+                    continue;
+                }
+                m.dialog_id = dialog_id;
+                MessageObject mo = new MessageObject(currentAccount, m, false, false);
+                int type = getMessageType(mo);
+                if (type == MESSAGE_TYPE_INVALID || type == MESSAGE_TYPE_SERVICE || type == MESSAGE_TYPE_SEND_ERROR_TEXT) {
+                    continue;
+                }
+                // outside=false: no group toggle, no album skip (see selectBetweenAddLoadedInRange).
+                addToSelectedMessages(mo, false, false);
+                added++;
+            }
+            selectBetweenRetries = 0;
+            updateActionModeTitle();
+            if (res.messages.isEmpty() || minId == Integer.MAX_VALUE || minId <= selectBetweenBegin + 1 || (minId >= offsetId && added == 0)) {
+                selectBetweenLoading = false;
+                selectBetweenFetching = false;
+                updateVisibleRows();
+                android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + (selectedMessagesIds[0].size() + selectedMessagesIds[1].size()) + ": range complete.", android.widget.Toast.LENGTH_LONG).show();
+                return;
+            }
+            if (pages % 5 == 4) {
+                android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + (selectedMessagesIds[0].size() + selectedMessagesIds[1].size()) + " so far...", android.widget.Toast.LENGTH_SHORT).show();
+            }
+            selectBetweenTopicStep(minId, pages + 1);
+        }));
+    }
+
+    // Roidgram: "Select all" from the chat overflow or the selection-mode overflow. Enters
+    // selection mode when needed, then walks the WHOLE history of the current chat or topic
+    // (getReplies for topics/threads, getHistory otherwise), 100 per request, FLOOD_WAIT
+    // aware, with progress toasts. Leaving selection mode cancels the walk.
+    private void startSelectAllInChat() {
+        if (selectAllLoading) {
+            return;
+        }
+        if (selectBetweenLoading) {
+            android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Range select is still running. Wait for it to finish.", android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (chatMode != 0) {
+            android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Select all works in the normal chat view only.", android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (DialogObject.isEncryptedDialog(dialog_id)) {
+            android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Select all is not available in secret chats.", android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        boolean inSelection = actionBar.isActionModeShowed() && (selectedMessagesIds[0].size() + selectedMessagesIds[1].size()) > 0;
+        if (!inSelection) {
+            MessageObject seed = null;
+            for (int i = 0; i < messages.size(); i++) {
+                MessageObject m = messages.get(i);
+                int type = getMessageType(m);
+                if (type != MESSAGE_TYPE_INVALID && type != MESSAGE_TYPE_SERVICE && type != MESSAGE_TYPE_SEND_ERROR_TEXT) {
+                    seed = m;
+                    break;
+                }
+            }
+            if (seed == null) {
+                android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Still loading messages. Try again in a moment.", android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
+            addToSelectedMessages(seed, false, false);
+            // Same entry a long-press performs (minus the enter-view bookkeeping).
+            createActionMode();
+            bottomViewsVisibilityController.setViewVisible(MESSAGE_ACTION_CONTAINER, true, true);
+            actionBar.showActionMode(true, null, null, null, null, null, 0);
+            updateBottomOverlay();
+            closeMenu();
+            updatePinnedMessageView(true);
+            updateVisibleRows();
+        }
+        selectAllLoading = true;
+        android.widget.Toast.makeText(ApplicationLoader.applicationContext, threadMessageId != 0 ? "Selecting all messages in this topic..." : "Selecting all messages in this chat...", android.widget.Toast.LENGTH_SHORT).show();
+        selectAllStep(0, 0, 0, SystemClock.elapsedRealtime());
+    }
+
+    private void selectAllStep(final int offsetId, final int pages, final int processed, final long started) {
+        final int selectedNow = selectedMessagesIds[0].size() + selectedMessagesIds[1].size();
+        if (!selectAllLoading || !actionBar.isActionModeShowed() || selectedNow == 0) {
+            selectAllLoading = false;
+            return;
+        }
+        final TLObject req;
+        if (threadMessageId != 0) {
+            TLRPC.TL_messages_getReplies r = new TLRPC.TL_messages_getReplies();
+            r.peer = getMessagesController().getInputPeer(dialog_id);
+            r.msg_id = (int) threadMessageId;
+            r.offset_id = offsetId;
+            r.add_offset = offsetId == 0 ? 0 : -100;
+            r.limit = 100;
+            req = r;
+        } else {
+            TLRPC.TL_messages_getHistory r = new TLRPC.TL_messages_getHistory();
+            r.peer = getMessagesController().getInputPeer(dialog_id);
+            r.offset_id = offsetId;
+            r.limit = 100;
+            req = r;
+        }
+        getConnectionsManager().sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+            if (!selectAllLoading || !actionBar.isActionModeShowed()) {
+                selectAllLoading = false;
+                return;
+            }
+            if (error != null || !(response instanceof TLRPC.messages_Messages)) {
+                if (error != null && error.text != null && error.text.startsWith("FLOOD_WAIT_")) {
+                    int wait = Math.max(1, Utilities.parseInt(error.text.substring("FLOOD_WAIT_".length())));
+                    android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Telegram asks to wait " + wait + " s. Selecting continues automatically.", android.widget.Toast.LENGTH_LONG).show();
+                    AndroidUtilities.runOnUIThread(() -> selectAllStep(offsetId, pages, processed, started), (wait + 1) * 1000L);
+                } else if (selectBetweenRetries++ < 6) {
+                    AndroidUtilities.runOnUIThread(() -> selectAllStep(offsetId, pages, processed, started), 1500);
+                } else {
+                    selectAllLoading = false;
+                    android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + (selectedMessagesIds[0].size() + selectedMessagesIds[1].size()) + ": stopped (network error).", android.widget.Toast.LENGTH_LONG).show();
+                }
+                return;
+            }
+            TLRPC.messages_Messages res = (TLRPC.messages_Messages) response;
+            getMessagesController().putUsers(res.users, false);
+            getMessagesController().putChats(res.chats, false);
+            int total = -1;
+            if (res instanceof TLRPC.TL_messages_messagesSlice) {
+                total = ((TLRPC.TL_messages_messagesSlice) res).count;
+            } else if (res instanceof TLRPC.TL_messages_channelMessages) {
+                total = ((TLRPC.TL_messages_channelMessages) res).count;
+            }
+            int minId = Integer.MAX_VALUE;
+            int added = 0;
+            for (int i = 0; i < res.messages.size(); i++) {
+                TLRPC.Message m = res.messages.get(i);
+                if (m == null) {
+                    continue;
+                }
+                if (!(m instanceof TLRPC.TL_messageEmpty)) {
+                    minId = Math.min(minId, m.id);
+                }
+                if (m instanceof TLRPC.TL_messageEmpty || selectedMessagesIds[0].indexOfKey(m.id) >= 0 || selectedMessagesIds[1].indexOfKey(m.id) >= 0) {
+                    continue;
+                }
+                m.dialog_id = dialog_id;
+                MessageObject mo = new MessageObject(currentAccount, m, false, false);
+                int type = getMessageType(mo);
+                if (type == MESSAGE_TYPE_INVALID || type == MESSAGE_TYPE_SERVICE || type == MESSAGE_TYPE_SEND_ERROR_TEXT) {
+                    continue;
+                }
+                // outside=false: no group toggle, no album skip (see selectBetweenAddLoadedInRange).
+                addToSelectedMessages(mo, false, false);
+                added++;
+            }
+            selectBetweenRetries = 0;
+            updateActionModeTitle();
+            int processedNow = processed + res.messages.size();
+            if (res.messages.isEmpty() || minId == Integer.MAX_VALUE || minId <= 1 || (offsetId != 0 && minId >= offsetId && added == 0)) {
+                selectAllLoading = false;
+                updateVisibleRows();
+                android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + (selectedMessagesIds[0].size() + selectedMessagesIds[1].size()) + ": all messages.", android.widget.Toast.LENGTH_LONG).show();
+                return;
+            }
+            if (pages % 5 == 4) {
+                long elapsed = Math.max(1, SystemClock.elapsedRealtime() - started);
+                long perMin = processedNow * 60000L / elapsed;
+                String eta = total > 0 && perMin > 0 ? ", about " + Math.max(1, (total - processedNow) / perMin + 1) + " min left" : "";
+                android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + (selectedMessagesIds[0].size() + selectedMessagesIds[1].size()) + " so far (" + perMin + "/min" + eta + ")", android.widget.Toast.LENGTH_SHORT).show();
+            }
+            selectAllStep(minId, pages + 1, processedNow, started);
         }));
     }
 
@@ -48665,6 +48893,8 @@ public class ChatActivity extends BaseFragment implements
             }
             getMessageHelper().resetMessageContent(dialog_id, messages);
             clearSelectionMode();
+        } else if (id == nkbtn_select_all) {
+            startSelectAllInChat();
         } else if (id == nkactionbarbtn_selectBetween) {
             ArrayList<Integer> ids = new ArrayList<>();
             for (int a = 1; a >= 0; a--) {
@@ -48677,7 +48907,15 @@ public class ChatActivity extends BaseFragment implements
             selectBetweenEnd = ids.get(ids.size() - 1);
             selectBetweenLastCursor = -1;
             selectBetweenLoading = true;
-            if (chatMode == 0 && currentChat != null && ChatObject.isChannel(currentChat) && !selectBetweenFetching) {
+            if (chatMode == 0 && threadMessageId != 0 && !DialogObject.isEncryptedDialog(dialog_id) && !selectBetweenFetching) {
+                // Forum topic / comment thread: the channel id-range fetch is not thread-scoped
+                // (ids between the anchors mostly belong to other topics), so walk the thread's
+                // own replies between the anchors instead.
+                selectBetweenAddLoadedInRange();
+                selectBetweenFetching = true;
+                android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selecting everything between the two messages in this topic...", android.widget.Toast.LENGTH_SHORT).show();
+                selectBetweenTopicStep(selectBetweenEnd, 0);
+            } else if (chatMode == 0 && currentChat != null && ChatObject.isChannel(currentChat) && !selectBetweenFetching) {
                 // Whole range at once: fetch the ids between the anchors directly (100 per request), no paging walk.
                 selectBetweenAddLoadedInRange();
                 selectBetweenFetching = true;
