@@ -7874,7 +7874,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
             if (selectedFiles[loadIndex].indexOfKey(m.getId()) >= 0) {
                 continue;
             }
-            if (selectedFiles[0].size() + selectedFiles[1].size() >= 5000) {
+            if (selectedFiles[0].size() + selectedFiles[1].size() >= 9999) {
                 capped = true;
                 break;
             }
@@ -7898,7 +7898,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
         updateRowsSelection(true);
         String note;
         if (capped) {
-            note = "Selected " + total + " (limit 5000).";
+            note = "Selected " + total + " (limit 9999).";
         } else if (!data.endReached[0]) {
             note = "Selected " + total + " loaded. Scroll down to load more, then tap again.";
         } else {
