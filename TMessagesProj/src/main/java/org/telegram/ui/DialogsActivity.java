@@ -602,7 +602,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             LinearLayout content = new LinearLayout(ctx);
             content.setOrientation(LinearLayout.VERTICAL);
             content.setPadding(AndroidUtilities.dp(16), AndroidUtilities.dp(18), AndroidUtilities.dp(16), AndroidUtilities.dp(22));
-            content.addView(chatStatsText(ctx, "Your chats", 20, true, Theme.key_dialogTextBlack), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            content.addView(chatStatsText(ctx, "TeleMap", 20, true, Theme.key_dialogTextBlack), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
             content.addView(chatStatsText(ctx, totalMember + " chats you are a member of. Tap a category to see the chats.", 14, false, Theme.key_dialogTextGray2), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 12));
             LinearLayout rowL = null;
             for (int idx = 0; idx < keys.length; idx++) {
@@ -3571,7 +3571,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         fragmentSearchField.setPivotY(0);
         if (initialDialogsType == DIALOGS_TYPE_DEFAULT) {
             ActionBarMenuItem chatStatsItem = menu.addItem(-48, R.drawable.msg_stats);
-            chatStatsItem.setContentDescription("Chat statistics");
+            chatStatsItem.setContentDescription("TeleMap");
             chatStatsItem.setOnClickListener(v -> showChatStats());
             speedItem = menu.addItem(-47, R.drawable.avd_speed);
             AndroidUtilities.removeFromParent(speedItem);
