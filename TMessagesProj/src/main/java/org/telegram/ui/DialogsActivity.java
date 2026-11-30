@@ -559,7 +559,14 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         final String[] keys = {"Public channels", "Private channels", "Public groups", "Private groups", "Private chats", "Bots", "Secret chats", "In archive", "Not a member any more"};
         for (String k : keys) cat.put(k, new ArrayList<>());
         int unknown = 0;
-        for (TLRPC.Dialog d : new ArrayList<>(mc.getAllDialogs())) {
+        final java.util.LinkedHashMap<Long, TLRPC.Dialog> merged = new java.util.LinkedHashMap<>();
+        for (TLRPC.Dialog d0 : new ArrayList<>(mc.getAllDialogs())) if (d0 != null && !(d0 instanceof TLRPC.TL_dialogFolder)) merged.put(d0.id, d0);
+        for (int f = 0; f <= 1; f++) {
+            ArrayList<TLRPC.Dialog> byFolder = mc.getDialogs(f);
+            if (byFolder != null) for (TLRPC.Dialog d0 : new ArrayList<>(byFolder)) if (d0 != null && !(d0 instanceof TLRPC.TL_dialogFolder)) merged.put(d0.id, d0);
+        }
+        final int dialogTotal = merged.size();
+        for (TLRPC.Dialog d : new ArrayList<>(merged.values())) {
             if (d == null || d instanceof TLRPC.TL_dialogFolder) continue;
             long id = d.id;
             if (d.folder_id == 1) cat.get("In archive").add(id);
@@ -603,7 +610,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             content.setOrientation(LinearLayout.VERTICAL);
             content.setPadding(AndroidUtilities.dp(16), AndroidUtilities.dp(18), AndroidUtilities.dp(16), AndroidUtilities.dp(22));
             content.addView(chatStatsText(ctx, "TeleMap", 20, true, Theme.key_dialogTextBlack), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-            content.addView(chatStatsText(ctx, totalMember + " chats you are a member of. Tap a category to see the chats.", 14, false, Theme.key_dialogTextGray2), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 12));
+            content.addView(chatStatsText(ctx, totalMember + " chats you are a member of (archived ones included, " + cat.get("In archive").size() + " in archive). " + dialogTotal + " chats in total incl. " + cat.get("Not a member any more").size() + " you left, " + unknownFinal + " not readable yet. Tap a category to see the chats.", 14, false, Theme.key_dialogTextGray2), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 12));
             LinearLayout rowL = null;
             for (int idx = 0; idx < keys.length; idx++) {
                 final String k = keys[idx];
