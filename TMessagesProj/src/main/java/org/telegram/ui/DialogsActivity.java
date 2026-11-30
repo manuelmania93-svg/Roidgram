@@ -555,52 +555,128 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             return;
         }
         chatStatsPolls = 0;
-        int pubChannels = 0, privChannels = 0, pubGroups = 0, privGroups = 0, users = 0, bots = 0, secret = 0, archived = 0;
-        int notInChannels = 0, notInGroups = 0, unknown = 0;
+        final java.util.LinkedHashMap<String, ArrayList<Long>> cat = new java.util.LinkedHashMap<>();
+        final String[] keys = {"Public channels", "Private channels", "Public groups", "Private groups", "Private chats", "Bots", "Secret chats", "In archive", "Not a member any more"};
+        for (String k : keys) cat.put(k, new ArrayList<>());
+        int unknown = 0;
         for (TLRPC.Dialog d : new ArrayList<>(mc.getAllDialogs())) {
             if (d == null || d instanceof TLRPC.TL_dialogFolder) continue;
-            if (d.folder_id == 1) archived++;
             long id = d.id;
-            if (DialogObject.isEncryptedDialog(id)) { secret++; continue; }
+            if (d.folder_id == 1) cat.get("In archive").add(id);
+            if (DialogObject.isEncryptedDialog(id)) { cat.get("Secret chats").add(id); continue; }
             if (id > 0) {
                 TLRPC.User u = mc.getUser(id);
                 if (u == null) { unknown++; continue; }
                 if (UserObject.isUserSelf(u) || UserObject.isReplyUser(u)) continue;
-                if (u.bot) bots++; else users++;
+                cat.get(u.bot ? "Bots" : "Private chats").add(id);
             } else {
                 TLRPC.Chat c = mc.getChat(-id);
                 if (c == null) { unknown++; continue; }
                 boolean channel = ChatObject.isChannel(c) && !c.megagroup;
                 if (ChatObject.isNotInChat(c)) {
-                    if (channel) notInChannels++; else notInGroups++;
+                    cat.get("Not a member any more").add(id);
                     continue;
                 }
                 boolean pub = !TextUtils.isEmpty(ChatObject.getPublicUsername(c));
-                if (channel) { if (pub) pubChannels++; else privChannels++; }
-                else { if (pub) pubGroups++; else privGroups++; }
+                cat.get(channel ? (pub ? "Public channels" : "Private channels") : (pub ? "Public groups" : "Private groups")).add(id);
             }
         }
-        int channels = pubChannels + privChannels, groups = pubGroups + privGroups;
-        StringBuilder sb = new StringBuilder();
-        sb.append("You are a member of:\n");
-        sb.append("Channels: ").append(channels).append(" (public ").append(pubChannels).append(", private ").append(privChannels).append(")\n");
-        sb.append("Groups: ").append(groups).append(" (public ").append(pubGroups).append(", private ").append(privGroups).append(")\n");
-        sb.append("Private chats: ").append(users).append("\n");
-        sb.append("Bots: ").append(bots).append("\n");
-        if (secret > 0) sb.append("Secret chats: ").append(secret).append("\n");
-        sb.append("\nTotal: ").append(channels + groups + users + bots + secret);
-        sb.append("\nIn archive: ").append(archived);
-        if (notInChannels + notInGroups > 0) {
-            sb.append("\n\nNot a member any more (left, removed or banned, still in the list): ")
-              .append(notInChannels).append(" channels, ").append(notInGroups).append(" groups");
-        }
-        if (unknown > 0) sb.append("\n\nCould not read details of ").append(unknown).append(" chats.");
         if (getParentActivity() == null) return;
-        AlertDialog.Builder b = new AlertDialog.Builder(getParentActivity());
-        b.setTitle("Chat statistics");
-        b.setMessage(sb.toString());
-        b.setPositiveButton(getString(R.string.OK), null);
-        showDialog(b.create());
+        final android.content.Context ctx = getParentActivity();
+        int member = 0;
+        for (String k : keys) if (!k.equals("In archive") && !k.equals("Not a member any more")) member += cat.get(k).size();
+        final int totalMember = member;
+        final int unknownFinal = unknown;
+        final int sheetHeight = (int) (AndroidUtilities.displaySize.y * 0.78f);
+        final LinearLayout root = new LinearLayout(ctx);
+        root.setOrientation(LinearLayout.VERTICAL);
+        final android.widget.ScrollView scroll = new android.widget.ScrollView(ctx);
+        root.addView(scroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f));
+        root.setLayoutParams(new android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, sheetHeight));
+        BottomSheet.Builder sheet = new BottomSheet.Builder(ctx);
+        sheet.setApplyBottomPadding(false);
+        sheet.setCustomView(root);
+        final BottomSheet bs = sheet.create();
+        final Runnable[] showHome = new Runnable[1];
+        showHome[0] = () -> {
+            LinearLayout content = new LinearLayout(ctx);
+            content.setOrientation(LinearLayout.VERTICAL);
+            content.setPadding(AndroidUtilities.dp(16), AndroidUtilities.dp(18), AndroidUtilities.dp(16), AndroidUtilities.dp(22));
+            content.addView(chatStatsText(ctx, "Your chats", 20, true, Theme.key_dialogTextBlack), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            content.addView(chatStatsText(ctx, totalMember + " chats you are a member of. Tap a category to see the chats.", 14, false, Theme.key_dialogTextGray2), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 12));
+            LinearLayout rowL = null;
+            for (int idx = 0; idx < keys.length; idx++) {
+                final String k = keys[idx];
+                final int n = cat.get(k).size();
+                if (n == 0 && (k.equals("Secret chats") || k.equals("Not a member any more"))) continue;
+                if (rowL == null || rowL.getChildCount() == 2) {
+                    rowL = new LinearLayout(ctx);
+                    rowL.setOrientation(LinearLayout.HORIZONTAL);
+                    content.addView(rowL, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+                }
+                LinearLayout tile = new LinearLayout(ctx);
+                tile.setOrientation(LinearLayout.VERTICAL);
+                tile.setPadding(AndroidUtilities.dp(14), AndroidUtilities.dp(12), AndroidUtilities.dp(14), AndroidUtilities.dp(12));
+                tile.setBackground(Theme.createRoundRectDrawable(AndroidUtilities.dp(14), Theme.multAlpha(Theme.getColor(Theme.key_featuredStickers_addButton), 0.14f)));
+                tile.addView(chatStatsText(ctx, String.valueOf(n), 28, true, Theme.key_featuredStickers_addButton), LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+                tile.addView(chatStatsText(ctx, k, 14, false, Theme.key_dialogTextBlack), LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+                tile.setOnClickListener(v -> {
+                    LinearLayout list = new LinearLayout(ctx);
+                    list.setOrientation(LinearLayout.VERTICAL);
+                    list.setPadding(AndroidUtilities.dp(16), AndroidUtilities.dp(14), AndroidUtilities.dp(16), AndroidUtilities.dp(22));
+                    TextView back = chatStatsText(ctx, "\u2190  " + k + " (" + n + ")", 18, true, Theme.key_dialogTextBlack);
+                    back.setPadding(0, AndroidUtilities.dp(6), 0, AndroidUtilities.dp(12));
+                    back.setOnClickListener(vv -> { scroll.removeAllViews(); showHome[0].run(); });
+                    list.addView(back, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+                    for (final Long did : cat.get(k)) {
+                        String name; String info = null;
+                        if (did > 0) {
+                            TLRPC.User u = mc.getUser(did);
+                            name = u != null ? UserObject.getUserName(u) : String.valueOf(did);
+                            if (u != null && !TextUtils.isEmpty(UserObject.getPublicUsername(u))) info = "@" + UserObject.getPublicUsername(u);
+                        } else if (DialogObject.isEncryptedDialog(did)) {
+                            name = "Secret chat " + did;
+                        } else {
+                            TLRPC.Chat c = mc.getChat(-did);
+                            name = c != null ? c.title : String.valueOf(did);
+                            if (c != null && !TextUtils.isEmpty(ChatObject.getPublicUsername(c))) info = "@" + ChatObject.getPublicUsername(c);
+                        }
+                        LinearLayout item = new LinearLayout(ctx);
+                        item.setOrientation(LinearLayout.VERTICAL);
+                        item.setPadding(0, AndroidUtilities.dp(9), 0, AndroidUtilities.dp(9));
+                        item.addView(chatStatsText(ctx, name == null ? "?" : name, 16, false, Theme.key_dialogTextBlack), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+                        if (info != null) item.addView(chatStatsText(ctx, info, 13, false, Theme.key_dialogTextGray2), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+                        item.setOnClickListener(vv -> {
+                            if (DialogObject.isEncryptedDialog(did)) return;
+                            Bundle args = new Bundle();
+                            if (did > 0) args.putLong("user_id", did); else args.putLong("chat_id", -did);
+                            bs.dismiss();
+                            presentFragment(new ChatActivity(args));
+                        });
+                        list.addView(item, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+                    }
+                    scroll.removeAllViews();
+                    scroll.addView(list);
+                    scroll.scrollTo(0, 0);
+                });
+                rowL.addView(tile, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, rowL.getChildCount() == 0 ? 0 : 8, 0, 0, 0));
+            }
+            if (unknownFinal > 0) {
+                content.addView(chatStatsText(ctx, unknownFinal + " chats could not be read yet.", 13, false, Theme.key_dialogTextGray2), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 0));
+            }
+            scroll.addView(content);
+        };
+        showHome[0].run();
+        showDialog(bs);
+    }
+
+    private TextView chatStatsText(android.content.Context ctx, String text, int sp, boolean bold, int colorKey) {
+        TextView t = new TextView(ctx);
+        t.setText(text);
+        t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, sp);
+        if (bold) t.setTypeface(AndroidUtilities.bold());
+        t.setTextColor(Theme.getColor(colorKey));
+        return t;
     }
 
     private ActionBarMenuItem doneItem;
