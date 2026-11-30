@@ -20773,7 +20773,10 @@ public class ChatActivity extends BaseFragment implements
                 }
             }
             if (mo != null) {
-                addToSelectedMessages(mo, true, i == toAdd.size() - 1);
+                // outside=false on purpose: select-between must never enter the grouped-message
+                // toggle branch (it deselects fully selected albums) and must not silently skip
+                // album messages absent from groupedMessagesMap. Every id in range is visited.
+                addToSelectedMessages(mo, false, i == toAdd.size() - 1);
             }
         }
         if (result.getSecond()) {
@@ -20866,7 +20869,7 @@ public class ChatActivity extends BaseFragment implements
         final int last = Math.min(end - 1, next + 99);
         final ArrayList<Integer> ids = new ArrayList<>();
         for (int i = next; i <= last; i++) {
-            if (i > 0 && selectedMessagesIds[0].indexOfKey(i) < 0) {
+            if (i > 0 && selectedMessagesIds[0].indexOfKey(i) < 0 && selectedMessagesIds[1].indexOfKey(i) < 0) {
                 ids.add(i);
             }
         }
@@ -20912,7 +20915,7 @@ public class ChatActivity extends BaseFragment implements
                 if (m == null || m instanceof TLRPC.TL_messageEmpty || m.id <= selectBetweenBegin || m.id >= end) {
                     continue;
                 }
-                if (selectedMessagesIds[0].indexOfKey(m.id) >= 0) {
+                if (selectedMessagesIds[0].indexOfKey(m.id) >= 0 || selectedMessagesIds[1].indexOfKey(m.id) >= 0) {
                     continue;
                 }
                 m.dialog_id = dialog_id;
@@ -20928,11 +20931,12 @@ public class ChatActivity extends BaseFragment implements
                     android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + (selectedMessagesIds[0].size() + selectedMessagesIds[1].size()) + ": limit.", android.widget.Toast.LENGTH_LONG).show();
                     return;
                 }
-                addToSelectedMessages(mo, true, false);
+                // outside=false: see selectBetweenAddLoadedInRange (no group toggle, no album skip).
+                addToSelectedMessages(mo, false, false);
             }
             selectBetweenRetries = 0;
             updateActionModeTitle();
-            if (steps % 10 == 9) {
+            if (steps % 5 == 4) {
                 android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + (selectedMessagesIds[0].size() + selectedMessagesIds[1].size()) + " so far (id " + last + " of " + end + ")", android.widget.Toast.LENGTH_SHORT).show();
             }
             selectBetweenFetchStep(last + 1, end, steps + 1);
@@ -20980,7 +20984,7 @@ public class ChatActivity extends BaseFragment implements
                     continue;
                 }
                 minId = Math.min(minId, m.id);
-                if (m instanceof TLRPC.TL_messageEmpty || m.id <= selectBetweenBegin || m.id >= selectBetweenEnd || selectedMessagesIds[0].indexOfKey(m.id) >= 0) {
+                if (m instanceof TLRPC.TL_messageEmpty || m.id <= selectBetweenBegin || m.id >= selectBetweenEnd || selectedMessagesIds[0].indexOfKey(m.id) >= 0 || selectedMessagesIds[1].indexOfKey(m.id) >= 0) {
                     continue;
                 }
                 m.dialog_id = dialog_id;
@@ -20989,7 +20993,8 @@ public class ChatActivity extends BaseFragment implements
                 if (type == MESSAGE_TYPE_INVALID || type == MESSAGE_TYPE_SERVICE || type == MESSAGE_TYPE_SEND_ERROR_TEXT) {
                     continue;
                 }
-                addToSelectedMessages(mo, true, false);
+                // outside=false: see selectBetweenAddLoadedInRange (no group toggle, no album skip).
+                addToSelectedMessages(mo, false, false);
             }
             selectBetweenRetries = 0;
             updateActionModeTitle();
