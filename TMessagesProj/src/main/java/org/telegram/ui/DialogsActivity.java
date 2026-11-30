@@ -544,14 +544,17 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     private void showChatStats() {
         final MessagesController mc = getMessagesController();
         boolean more = false;
-        if (!mc.isDialogsEndReached(0)) { mc.loadDialogs(0, -1, 100, false); more = true; }
-        if (!mc.isDialogsEndReached(1)) { mc.loadDialogs(1, -1, 100, false); more = true; }
-        if (more && chatStatsPolls < 90) {
+        // dialogsEndReached flips when the local cache runs out; the server may still have hundreds more.
+        for (int f = 0; f <= 1; f++) {
+            if (!mc.isDialogsEndReached(f) || !mc.isServerDialogsEndReached(f)) { mc.loadDialogs(f, -1, 100, false); more = true; }
+            else if (mc.isLoadingDialogs(f)) more = true;
+        }
+        if (more && chatStatsPolls < 700) {
             chatStatsPolls++;
             if (getParentActivity() != null) {
-                android.widget.Toast.makeText(getParentActivity(), "Loading all chats... " + mc.getAllDialogs().size(), android.widget.Toast.LENGTH_SHORT).show();
+                android.widget.Toast.makeText(getParentActivity(), "Loading all chats... " + mc.getAllDialogs().size() + " (main " + mc.getDialogs(0).size() + ", archive " + mc.getDialogs(1).size() + ")", android.widget.Toast.LENGTH_SHORT).show();
             }
-            AndroidUtilities.runOnUIThread(this::showChatStats, 1200);
+            AndroidUtilities.runOnUIThread(this::showChatStats, 800);
             return;
         }
         chatStatsPolls = 0;
