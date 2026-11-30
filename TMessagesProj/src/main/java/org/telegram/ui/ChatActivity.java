@@ -21153,25 +21153,9 @@ public class ChatActivity extends BaseFragment implements
             updatePinnedMessageView(true);
             updateVisibleRows();
         }
-        // getReplies pages by a window around offset_id, so the walk must start at the
-        // topic's NEWEST message id; offset_id 0 would page the oldest end and stop early.
-        int startOffset = 0;
-        if (threadMessageId != 0) {
-            TLRPC.TL_forumTopic topic = getMessagesController().getTopicsController().findTopic(-dialog_id, threadMessageId);
-            if (topic != null && topic.top_message > 0) {
-                startOffset = topic.top_message + 1;
-            } else if (!messages.isEmpty()) {
-                startOffset = messages.get(0).getId() + 1;
-            }
-            if (startOffset <= 0) {
-                android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Open the topic once so its messages load, then try again.", android.widget.Toast.LENGTH_SHORT).show();
-                selectAllLoading = false;
-                return;
-            }
-        }
         selectAllLoading = true;
         android.widget.Toast.makeText(ApplicationLoader.applicationContext, threadMessageId != 0 ? "Selecting all messages in this topic..." : "Selecting all messages in this chat...", android.widget.Toast.LENGTH_SHORT).show();
-        selectAllStep(startOffset, 0, 0, SystemClock.elapsedRealtime());
+        selectAllStep(0, 0, 0, SystemClock.elapsedRealtime());
     }
 
     private void selectAllStep(final int offsetId, final int pages, final int processed, final long started) {
