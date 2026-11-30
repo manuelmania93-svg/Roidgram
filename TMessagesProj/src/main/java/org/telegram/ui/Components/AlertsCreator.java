@@ -7817,6 +7817,99 @@ public class AlertsCreator {
         void didPressedNewCard();
     }
 
+    // Roidgram: selections above one delete request (1000 ids) are deleted in chained batches,
+    // cancellable, with automatic FLOOD_WAIT resume. Local cache removal per batch reuses
+    // MessagesController.deleteMessages(..., cacheOnly=true), so storage and notifications behave
+    // exactly like a normal delete. pts bookkeeping mirrors MessagesController.deleteMessages.
+    private static final int BULK_DELETE_BATCH = 1000;
+
+    private static void deleteMessagesInBatches(final BaseFragment fragment, final ArrayList<Long> dialogIds, final ArrayList<ArrayList<Integer>> idLists, final int topicId, final boolean forAll, final int mode, final Theme.ResourcesProvider resourcesProvider) {
+        final Activity activity = fragment.getParentActivity();
+        if (activity == null) {
+            return;
+        }
+        final int currentAccount = fragment.getCurrentAccount();
+        int totalCount = 0;
+        for (int i = 0; i < idLists.size(); i++) {
+            totalCount += idLists.get(i).size();
+        }
+        final int total = totalCount;
+        final boolean[] cancelled = new boolean[1];
+        final AlertDialog progress = new AlertDialog.Builder(activity, resourcesProvider)
+                .setTitle(LocaleController.formatString(R.string.DeleteMessagesTitle, LocaleController.formatPluralString("messages", total)))
+                .setMessage("Starting...")
+                .setNegativeButton(LocaleController.getString(R.string.Cancel), (d, w) -> cancelled[0] = true)
+                .create();
+        progress.setCancelable(false);
+        final int[] state = new int[4]; // 0: list index, 1: offset in list, 2: deleted so far, 3: retries
+        final Runnable[] step = new Runnable[1];
+        step[0] = () -> {
+            if (cancelled[0]) {
+                try { progress.dismiss(); } catch (Throwable ignore) {}
+                Toast.makeText(activity, "Stopped. Deleted " + state[2] + " of " + total + "; the rest stays.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            if (state[0] >= idLists.size()) {
+                try { progress.dismiss(); } catch (Throwable ignore) {}
+                Toast.makeText(activity, "Deleted " + total + ".", Toast.LENGTH_LONG).show();
+                return;
+            }
+            final ArrayList<Integer> ids = idLists.get(state[0]);
+            final int from = state[1];
+            final ArrayList<Integer> chunk = new ArrayList<>(ids.subList(from, Math.min(ids.size(), from + BULK_DELETE_BATCH)));
+            final long did = dialogIds.get(state[0]);
+            TLRPC.Chat chat = did < 0 ? MessagesController.getInstance(currentAccount).getChat(-did) : null;
+            final long channelId = ChatObject.isChannel(chat) ? chat.id : 0;
+            final TLObject req;
+            if (channelId != 0) {
+                TLRPC.TL_channels_deleteMessages r = new TLRPC.TL_channels_deleteMessages();
+                r.channel = MessagesController.getInstance(currentAccount).getInputChannel(channelId);
+                r.id = chunk;
+                req = r;
+            } else {
+                TLRPC.TL_messages_deleteMessages r = new TLRPC.TL_messages_deleteMessages();
+                r.id = chunk;
+                r.revoke = forAll;
+                req = r;
+            }
+            progress.setMessage("Deleting " + (state[2] + 1) + " - " + Math.min(total, state[2] + chunk.size()) + " of " + total + ". Keep the app open. Cancel stops it.");
+            ConnectionsManager.getInstance(currentAccount).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+                if (error != null) {
+                    if (error.text != null && error.text.startsWith("FLOOD_WAIT_")) {
+                        int wait = Math.max(1, Utilities.parseInt(error.text.substring("FLOOD_WAIT_".length())));
+                        progress.setMessage("Telegram asks to wait " + wait + " s, continuing automatically. Deleted " + state[2] + " of " + total + ".");
+                        AndroidUtilities.runOnUIThread(step[0], (wait + 1) * 1000L);
+                    } else if (++state[3] <= 8) {
+                        AndroidUtilities.runOnUIThread(step[0], 2000L);
+                    } else {
+                        try { progress.dismiss(); } catch (Throwable ignore) {}
+                        Toast.makeText(activity, "Stopped at " + state[2] + " of " + total + " (network error). Deleted messages stay deleted.", Toast.LENGTH_LONG).show();
+                    }
+                    return;
+                }
+                state[3] = 0;
+                if (response instanceof TLRPC.TL_messages_affectedMessages) {
+                    TLRPC.TL_messages_affectedMessages res = (TLRPC.TL_messages_affectedMessages) response;
+                    if (channelId != 0) {
+                        MessagesController.getInstance(currentAccount).processNewChannelDifferenceParams(res.pts, res.pts_count, channelId);
+                    } else {
+                        MessagesController.getInstance(currentAccount).processNewDifferenceParams(-1, res.pts, -1, res.pts_count);
+                    }
+                }
+                MessagesController.getInstance(currentAccount).deleteMessages(chunk, null, null, did, topicId, forAll, mode, true);
+                state[1] += chunk.size();
+                state[2] += chunk.size();
+                if (state[1] >= ids.size()) {
+                    state[0]++;
+                    state[1] = 0;
+                }
+                step[0].run();
+            }));
+        };
+        fragment.showDialog(progress);
+        step[0].run();
+    }
+
     public static void createDeleteMessagesAlert(BaseFragment fragment, TLRPC.User user, TLRPC.Chat chat, TLRPC.EncryptedChat encryptedChat, TLRPC.ChatFull chatInfo, long mergeDialogId, MessageObject selectedMessage, SparseArray<MessageObject>[] selectedMessages, MessageObject.GroupedMessages selectedGroup, int topicId, int mode, TLRPC.ChannelParticipant[] channelParticipants, Runnable onDelete, Runnable hideDim, Theme.ResourcesProvider resourcesProvider) {
         final boolean scheduled = mode == ChatActivity.MODE_SCHEDULED;
         final boolean isSavedMessages = mode == ChatActivity.MODE_SAVED;
@@ -7841,19 +7934,6 @@ public class AlertsCreator {
             count = selectedMessages[0].size() + selectedMessages[1].size();
         }
 
-        // Roidgram: selections above the upstream 1000 cap are new territory. The MTProto
-        // delete vector limit is undocumented and official clients never send larger delete
-        // requests (their selection cap is 1000 - the fork's old cap). Block with an
-        // explanation instead of sending an unverified oversized request; <=1000 behaves
-        // exactly as upstream. Single messages and albums can never reach this.
-        if (count > 1000) {
-            AlertDialog.Builder guard = new AlertDialog.Builder(activity, resourcesProvider);
-            guard.setTitle(LocaleController.getString(R.string.DeleteSelectionTooLargeTitle));
-            guard.setMessage(LocaleController.getString(R.string.DeleteSelectionTooLargeMessage));
-            guard.setPositiveButton(LocaleController.getString(R.string.OK), null);
-            fragment.showDialog(guard.create());
-            return;
-        }
 
         // --- AyuGram hook
         FrameLayout ayuFrameLayout = null;
@@ -8337,6 +8417,8 @@ public class AlertsCreator {
                     MessagesController.getInstance(currentAccount).deleteEphemeralMessage(thisDialogId, topicId, msg);
                 }
             } else {
+                ArrayList<Long> bulkDeleteDialogs = new ArrayList<>();
+                ArrayList<ArrayList<Integer>> bulkDeleteIds = new ArrayList<>();
                 for (int a = 1; a >= 0; a--) {
                     ids = new ArrayList<>();
                     for (int b = 0; b < selectedMessages[a].size(); b++) {
@@ -8370,8 +8452,17 @@ public class AlertsCreator {
                         });
                     }
                     // --- AyuGram hook
-                    MessagesController.getInstance(currentAccount).deleteMessages(ids, random_ids, encryptedChat, (a == 1 && mergeDialogId != 0) ? mergeDialogId : thisDialogId, topicId, deleteForAll[0], mode);
+                    long batchDialogId = (a == 1 && mergeDialogId != 0) ? mergeDialogId : thisDialogId;
+                    if (encryptedChat == null && ids.size() > BULK_DELETE_BATCH) {
+                        bulkDeleteDialogs.add(batchDialogId);
+                        bulkDeleteIds.add(ids);
+                    } else {
+                        MessagesController.getInstance(currentAccount).deleteMessages(ids, random_ids, encryptedChat, batchDialogId, topicId, deleteForAll[0], mode);
+                    }
                     selectedMessages[a].clear();
+                }
+                if (!bulkDeleteIds.isEmpty()) {
+                    deleteMessagesInBatches(fragment, bulkDeleteDialogs, bulkDeleteIds, topicId, deleteForAll[0], mode, resourcesProvider);
                 }
             }
             if (onDelete != null) {
