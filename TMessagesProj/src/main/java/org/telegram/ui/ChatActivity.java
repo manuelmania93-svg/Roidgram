@@ -535,6 +535,7 @@ public class ChatActivity extends BaseFragment implements
     private final static int nkbtn_clearDeleted = 2100;
     private final static int nkbtn_viewDeleted = 2101;
     private final static int nkbtn_select_all = 2102;
+    private final static int nkbtn_totop = 2103;
 
     public int shareAlertDebugMode = DEBUG_SHARE_ALERT_MODE_NORMAL;
     public boolean shareAlertDebugTopicsSlowMotion;
@@ -4918,6 +4919,9 @@ public class ChatActivity extends BaseFragment implements
                 userFull = getMessagesController().getUserFull(currentUser.id);
             }
             headerItem = menu.addItem(chat_menu_options, otherIcon);
+            // Roidgram: scroll-to-top lives IN the header bar, right of the overflow (his "swap button").
+            ActionBarMenuItem toTopHeaderItem = menu.addItem(nkbtn_totop, R.drawable.ic_upward);
+            toTopHeaderItem.setContentDescription("Go to first message");
             headerItem.setSubMenuDelegate(new ActionBarMenuItem.ActionBarSubMenuItemDelegate() {
                 @Override
                 public void onShowSubMenu() {
@@ -5175,6 +5179,9 @@ public class ChatActivity extends BaseFragment implements
             }
         } else if (chatMode == MODE_EDIT_BUSINESS_LINK) {
             headerItem = menu.addItem(chat_menu_options, otherIcon);
+            // Roidgram: scroll-to-top lives IN the header bar, right of the overflow (his "swap button").
+            ActionBarMenuItem toTopHeaderItem = menu.addItem(nkbtn_totop, R.drawable.ic_upward);
+            toTopHeaderItem.setContentDescription("Go to first message");
             otherIcon.addView(headerItem.getIconView());
             headerItem.setContentDescription(LocaleController.getString(R.string.AccDescrMoreOptions));
 
@@ -11293,6 +11300,8 @@ public class ChatActivity extends BaseFragment implements
 
         boolean noforward = getMessagesController().isChatNoForwards(currentChat);
         actionModeViews.add(actionModeOtherItem = actionMode.addItemWithWidth(nkactionbarbtn_action_mode_other, R.drawable.ic_ab_other, AndroidUtilities.dp(54), LocaleController.getString(R.string.MessageMenu)));
+        // Roidgram: same scroll-to-top in the selection bar, rightmost slot.
+        actionModeViews.add(actionMode.addItemWithWidth(nkbtn_totop, R.drawable.ic_upward, AndroidUtilities.dp(54), "Go to first message"));
 
         if (currentEncryptedChat == null && !noforward) {
             actionModeOtherItem.addSubItem(nkbtn_forward_noquote, R.drawable.msg_forward_noquote, LocaleController.getString(R.string.NoQuoteForward));
@@ -18635,7 +18644,7 @@ public class ChatActivity extends BaseFragment implements
 
         sideControlsButtonsLayout.showButton(ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_DOWN, show, animated);
         // Roidgram: the up button stays visible whenever not at the top of the history, either scroll direction.
-        if (sideControlsTopLayout != null) sideControlsTopLayout.showButton(ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_UP, (canShowPagedownButton || canShowPageupButton) && base && chatMode == 0, animated);
+        if (sideControlsTopLayout != null) sideControlsTopLayout.showButton(ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_UP, false, animated);
     }
 
     private void updateSearchUpDownButtonVisibility(boolean animated) {
@@ -21144,9 +21153,25 @@ public class ChatActivity extends BaseFragment implements
             updatePinnedMessageView(true);
             updateVisibleRows();
         }
+        // getReplies pages by a window around offset_id, so the walk must start at the
+        // topic's NEWEST message id; offset_id 0 would page the oldest end and stop early.
+        int startOffset = 0;
+        if (threadMessageId != 0) {
+            TLRPC.TL_forumTopic topic = getMessagesController().getTopicsController().findTopic(-dialog_id, threadMessageId);
+            if (topic != null && topic.top_message > 0) {
+                startOffset = topic.top_message + 1;
+            } else if (!messages.isEmpty()) {
+                startOffset = messages.get(0).getId() + 1;
+            }
+            if (startOffset <= 0) {
+                android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Open the topic once so its messages load, then try again.", android.widget.Toast.LENGTH_SHORT).show();
+                selectAllLoading = false;
+                return;
+            }
+        }
         selectAllLoading = true;
         android.widget.Toast.makeText(ApplicationLoader.applicationContext, threadMessageId != 0 ? "Selecting all messages in this topic..." : "Selecting all messages in this chat...", android.widget.Toast.LENGTH_SHORT).show();
-        selectAllStep(0, 0, 0, SystemClock.elapsedRealtime());
+        selectAllStep(startOffset, 0, 0, SystemClock.elapsedRealtime());
     }
 
     private void selectAllStep(final int offsetId, final int pages, final int processed, final long started) {
@@ -48893,6 +48918,11 @@ public class ChatActivity extends BaseFragment implements
             }
             getMessageHelper().resetMessageContent(dialog_id, messages);
             clearSelectionMode();
+        } else if (id == nkbtn_totop) {
+            wasManualScroll = true;
+            textSelectionHelper.cancelTextSelectionRunnable();
+            // Date 1 (1970) loads the very first messages of the chat, even in huge chats.
+            jumpToDate(1);
         } else if (id == nkbtn_select_all) {
             startSelectAllInChat();
         } else if (id == nkactionbarbtn_selectBetween) {
