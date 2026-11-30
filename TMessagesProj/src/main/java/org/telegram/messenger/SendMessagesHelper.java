@@ -2311,21 +2311,19 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             return;
         }
         final int to = Math.min(ids.length, from + 100);
-        final ArrayList<TLRPC.InputMessage> inputIds = new ArrayList<>();
+        final ArrayList<Integer> inputIds = new ArrayList<>();
         for (int i = from; i < to; i++) {
-            TLRPC.TL_inputMessageID im = new TLRPC.TL_inputMessageID();
-            im.id = ids[i];
-            inputIds.add(im);
+            inputIds.add(ids[i]);
         }
         final TLObject req;
         if (DialogObject.isChatDialog(srcDialog) && ChatObject.isChannel(-srcDialog, currentAccount)) {
             TLRPC.TL_channels_getMessages r = new TLRPC.TL_channels_getMessages();
             r.channel = getMessagesController().getInputChannel(-srcDialog);
-            r.id = inputIds;
+            r.id.addAll(inputIds);
             req = r;
         } else {
             TLRPC.TL_messages_getMessages r = new TLRPC.TL_messages_getMessages();
-            r.id = inputIds;
+            r.id.addAll(inputIds);
             req = r;
         }
         getConnectionsManager().sendRequest(req, (response, error) -> {

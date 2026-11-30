@@ -7929,9 +7929,9 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
         AlertDialog.Builder builder = new AlertDialog.Builder(getContext());
         builder.setTitle("Selecting all");
         builder.setMessage("Starting...");
-        builder.setCancelable(false);
         builder.setNegativeButton("Cancel", (d, w) -> cancelBulkSelect());
         bulkProgressDialog = builder.create();
+        bulkProgressDialog.setCancelable(false);
         bulkProgressDialog.show();
         bulkLoadPage(tab, 0, total);
     }
