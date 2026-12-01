@@ -15110,7 +15110,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
     private void checkUi_itemSearchVisibility() {
         final float factor0 = isSupportSearch() ? 1 : 0;
-        final float factor1 = animatorSearchButtonVisible.getFloatValue();
+        // Roidgram v4.3: keep the header magnifier visible even while the in-list search pill is showing.
+        final float factor1 = Math.max(animatorSearchButtonVisible.getFloatValue(), 1f - animatorSearchVisible.getFloatValue());
         final float factor2 = 1f - getRightSlidingProgress();
         final float factor3 = 1f - animatorDoneButtonVisible.getFloatValue();
         final float factor = shouldReplaceHomeSearchFieldWithMainTabsButton()
