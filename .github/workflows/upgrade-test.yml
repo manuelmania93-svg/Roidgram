@@ -1,0 +1,35 @@
+name: Roidgram upgrade test (release assets)
+on:
+  workflow_dispatch:
+jobs:
+  upgrade:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download released APKs
+        run: |
+          B=https://github.com/manuelmania93-svg/Roidgram/releases/download
+          curl -sfL -o /tmp/v36-universal.apk $B/v13.1.1-selectall-v36-test/Roidgram-13.1.1-selectall-v36.apk
+          curl -sfL -o /tmp/v36-arm64.apk $B/v13.1.1-selectall-v36-test/Roidgram-13.1.1-selectall-v36-arm64.apk
+          curl -sfL -o /tmp/v37-arm64.apk $B/v13.1.1-selectall-v37-test/Roidgram-13.1.1-selectall-v37-arm64.apk
+          curl -sfL -o /tmp/v38-universal.apk $B/v13.1.1-selectall-v38-test/Roidgram-13.1.1-selectall-v38.apk
+          curl -sfL -o /tmp/v38-arm64.apk $B/v13.1.1-selectall-v38-test/Roidgram-13.1.1-selectall-v38-arm64.apk
+          ls -l /tmp/*.apk; sha256sum /tmp/*.apk
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          script: bash $GITHUB_WORKSPACE/ci/roidgram-upgrade.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upgrade-report
+          path: |
+            /tmp/upgrade-report.txt
+            /tmp/upgrade-logcat.txt
