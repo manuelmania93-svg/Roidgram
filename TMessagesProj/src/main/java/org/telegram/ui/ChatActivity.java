@@ -21044,7 +21044,8 @@ public class ChatActivity extends BaseFragment implements
         req.peer = getMessagesController().getInputPeer(dialog_id);
         req.msg_id = (int) threadMessageId;
         req.offset_id = offsetId;
-        req.add_offset = -100;
+        // add_offset 0 pages toward OLDER ids (negative would load newer, see TopicWalkPlanner).
+        req.add_offset = 0;
         req.limit = 100;
         req.min_id = selectBetweenBegin;
         getConnectionsManager().sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
@@ -21170,7 +21171,7 @@ public class ChatActivity extends BaseFragment implements
             r.peer = getMessagesController().getInputPeer(dialog_id);
             r.msg_id = (int) threadMessageId;
             r.offset_id = offsetId;
-            r.add_offset = offsetId == 0 ? 0 : -100;
+            r.add_offset = 0; // older pages; a negative offset would load newer ids
             r.limit = 100;
             req = r;
         } else {
