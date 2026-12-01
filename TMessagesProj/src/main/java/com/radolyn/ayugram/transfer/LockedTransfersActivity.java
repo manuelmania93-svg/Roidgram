@@ -91,6 +91,14 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
             return;
         }
         list.removeAllViews();
+        final android.content.SharedPreferences lp = ctx.getSharedPreferences("locked_transfer", 0);
+        final boolean testOn = lp.getLong("test_cap_bytes", 0) > 0;
+        list.addView(text("Video limit for compression", true, false));
+        list.addView(text(testOn ? "TEST MODE: videos of 50 MB or more are compressed to under 50 MB. Use this only with your own small test file." : "Normal: videos at or over your Telegram upload limit (2 GB, 4 GB with Premium) are compressed to fit.", false, true));
+        list.addView(button(testOn ? "Switch to normal limit" : "Switch to test mode (50 MB)", v -> {
+            lp.edit().putLong("test_cap_bytes", testOn ? 0 : 50L * 1024 * 1024).apply();
+            rebuild();
+        }));
         ArrayList<LockedTransferJob> jobs = LockedTransferStore.all();
         if (jobs.isEmpty()) {
             list.addView(text("No locked transfers yet.", true, false));

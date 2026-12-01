@@ -55,6 +55,16 @@ public class LockedTransferRunner {
         listener = l;
     }
 
+    private static volatile boolean compressing;
+
+    public static void setVideoCompressionActive(boolean v) {
+        compressing = v;
+        if (v) {
+            status = "Compressing video to fit the upload limit (this can take a while)...";
+        }
+        changed();
+    }
+
     public static boolean isRunning() {
         return current != null;
     }
@@ -169,6 +179,7 @@ public class LockedTransferRunner {
 
     private static void begin(LockedTransferJob job) {
         forward = new AyuForward(job.account, threadTop, 0, null, 0, 0, null);
+        forward.setCompressOversize(true);
         forward.setItemListener(new AyuForward.ItemListener() {
             @Override
             public void onItemStart(MessageObject m) {
@@ -268,6 +279,13 @@ public class LockedTransferRunner {
             }
             long have = freeSpace();
             long required = need + need / 10 + LOW_SPACE_MARGIN;
+            long lim = AyuForward.uploadLimitFor(job.account);
+            for (MessageObject m : batch) {
+                if (m.isVideo() && m.getSize() >= lim) {
+                    required += lim;
+                    break;
+                }
+            }
             if (have >= 0 && have < required) {
                 finish(lowSpaceText(required, have));
                 return;
@@ -285,6 +303,9 @@ public class LockedTransferRunner {
             changed();
             forward.forwardMessages(batch, job.targetDialogId, false, job.hideCaption, job.notify, 0, 0, shouldContinue -> {
                 job.settleInflight();
+                if (forward != null) {
+                    forward.deleteTempCopies();
+                }
                 for (MessageObject m : batch) {
                     int idx = job.indexOf(m.getId());
                     if (idx >= 0 && job.states[idx] == LockedTransferJob.SENT) {

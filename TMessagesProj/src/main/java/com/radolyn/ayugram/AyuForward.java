@@ -104,6 +104,34 @@ public class AyuForward {
     }
 
     private volatile ItemListener itemListener;
+    private volatile boolean compressOversize;
+    private final java.util.concurrent.CopyOnWriteArrayList<File> tempCopies = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    /** Queue jobs set this: videos at or over the upload limit are compressed into one MP4 first. */
+    public void setCompressOversize(boolean v) {
+        compressOversize = v;
+    }
+
+    /** Deletes only compressed copies this forwarder created in the app cache. */
+    public void deleteTempCopies() {
+        for (File f : tempCopies) {
+            try {
+                f.delete();
+            } catch (Throwable e) {
+                FileLog.e(e);
+            }
+        }
+        tempCopies.clear();
+    }
+
+    public static long uploadLimitFor(int account) {
+        long test = org.telegram.messenger.ApplicationLoader.applicationContext.getSharedPreferences("locked_transfer", 0).getLong("test_cap_bytes", 0);
+        if (test > 0) {
+            return test;
+        }
+        boolean premium = AccountInstance.getInstance(account).getUserConfig().isPremium();
+        return premium ? FileLoader.DEFAULT_MAX_FILE_SIZE_PREMIUM : FileLoader.DEFAULT_MAX_FILE_SIZE;
+    }
 
     public void setItemListener(ItemListener listener) {
         this.itemListener = listener;
@@ -417,6 +445,29 @@ public class AyuForward {
                     ? LocaleController.getString(R.string.ForceForwardStatusMediaCopy)
                     : LocaleController.getString(R.string.ForceForwardStatusDocumentCopy)));
 
+            boolean compressed = false;
+            if (compressOversize && messageObject.isVideo() && !messageObject.isGif()) {
+                long limit = uploadLimitFor(currentAccount);
+                if (file.length() >= limit) {
+                    updateForwardingState("Compressing video to fit the upload limit...");
+                    File outFile = new File(org.telegram.messenger.ApplicationLoader.applicationContext.getCacheDir(), "lt_compress_" + messageObject.getId() + "_" + System.currentTimeMillis() + ".mp4");
+                    tempCopies.add(outFile);
+                    com.radolyn.ayugram.transfer.LockedTransferRunner.setVideoCompressionActive(true);
+                    org.telegram.messenger.video.OversizeCompressor.Result cr;
+                    try {
+                        cr = org.telegram.messenger.video.OversizeCompressor.compress(file.getAbsolutePath(), outFile, limit);
+                    } finally {
+                        com.radolyn.ayugram.transfer.LockedTransferRunner.setVideoCompressionActive(false);
+                    }
+                    if (!cr.ok || cr.file == null || cr.file.length() >= limit) {
+                        FileLog.e("oversize compress failed: " + cr.reason);
+                        updateForwardingState("Video could not be compressed under the limit: " + cr.reason);
+                        return false;
+                    }
+                    file = cr.file;
+                    compressed = true;
+                }
+            }
             SendMessagesHelper.SendMessageParams params = buildOriginalDocumentParams(
                     messageObject,
                     document,
@@ -431,6 +482,9 @@ public class AyuForward {
                     hasMediaSpoilers,
                     invertMedia
             );
+            if (compressed && params != null && params.document != null) {
+                params.document.mime_type = "video/mp4";
+            }
             return dispatchParamsSync(params, file.getAbsolutePath(), targetDialogId, payStars, waitForMessage, waitForUpload);
         }
 
