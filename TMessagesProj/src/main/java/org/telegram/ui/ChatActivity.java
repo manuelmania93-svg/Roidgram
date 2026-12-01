@@ -4919,9 +4919,7 @@ public class ChatActivity extends BaseFragment implements
                 userFull = getMessagesController().getUserFull(currentUser.id);
             }
             headerItem = menu.addItem(chat_menu_options, otherIcon);
-            // Roidgram: scroll-to-top lives IN the header bar, right of the overflow (his "swap button").
-            ActionBarMenuItem toTopHeaderItem = menu.addItem(nkbtn_totop, R.drawable.ic_upward);
-            toTopHeaderItem.setContentDescription("Go to first message");
+            // Roidgram v4.2: go-to-first-message is the floating round button at the top right, not a header icon.
             headerItem.setSubMenuDelegate(new ActionBarMenuItem.ActionBarSubMenuItemDelegate() {
                 @Override
                 public void onShowSubMenu() {
@@ -5179,9 +5177,7 @@ public class ChatActivity extends BaseFragment implements
             }
         } else if (chatMode == MODE_EDIT_BUSINESS_LINK) {
             headerItem = menu.addItem(chat_menu_options, otherIcon);
-            // Roidgram: scroll-to-top lives IN the header bar, right of the overflow (his "swap button").
-            ActionBarMenuItem toTopHeaderItem = menu.addItem(nkbtn_totop, R.drawable.ic_upward);
-            toTopHeaderItem.setContentDescription("Go to first message");
+            // Roidgram v4.2: go-to-first-message is the floating round button at the top right, not a header icon.
             otherIcon.addView(headerItem.getIconView());
             headerItem.setContentDescription(LocaleController.getString(R.string.AccDescrMoreOptions));
 
@@ -18656,7 +18652,7 @@ public class ChatActivity extends BaseFragment implements
 
         sideControlsButtonsLayout.showButton(ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_DOWN, show, animated);
         // Roidgram: the up button stays visible whenever not at the top of the history, either scroll direction.
-        if (sideControlsTopLayout != null) sideControlsTopLayout.showButton(ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_UP, false, animated);
+        if (sideControlsTopLayout != null) sideControlsTopLayout.showButton(ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_UP, canShowPageupButton && base, animated);
     }
 
     private void updateSearchUpDownButtonVisibility(boolean animated) {
