@@ -1,0 +1,31 @@
+package org.telegram.messenger.video;
+
+import static org.junit.Assert.assertTrue;
+
+import androidx.test.platform.app.InstrumentationRegistry;
+import android.content.Context;
+
+import org.junit.Test;
+
+import java.io.File;
+import java.io.FileWriter;
+
+/** Scaled-down prototype check. The cap is a test stand-in, NOT the real 2 GB limit. */
+public class OversizeCompressorTest {
+    @Test
+    public void compressesUnderCap() throws Exception {
+        Context c = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        File dir = c.getExternalFilesDir(null);
+        String src = new File(dir, "sample.mp4").getAbsolutePath();
+        long cap = Long.parseLong(InstrumentationRegistry.getArguments().getString("cap", "20000000"));
+        File out = new File(dir, "oversize-out.mp4");
+        long t = System.currentTimeMillis();
+        OversizeCompressor.Result r = OversizeCompressor.compress(src, out, cap);
+        try (FileWriter w = new FileWriter(new File(dir, "oversize-report.txt"))) {
+            w.write("cap=" + cap + " source=" + r.sourceBytes + " out=" + r.outBytes + " ok=" + r.ok
+                    + " converted=" + r.converted + " attempts=" + r.attempts + " bitrate=" + r.lastBitrate
+                    + " ms=" + (System.currentTimeMillis() - t) + " reason=" + r.reason + "\n");
+        }
+        assertTrue(r.ok);
+    }
+}
