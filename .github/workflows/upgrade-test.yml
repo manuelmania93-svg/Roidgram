@@ -1,6 +1,9 @@
 name: Roidgram upgrade test (release assets)
 on:
   workflow_dispatch:
+  push:
+    branches: [feat/select-all-v38]
+    paths: ['ci/roidgram-upgrade.sh']
 jobs:
   upgrade:
     runs-on: ubuntu-24.04

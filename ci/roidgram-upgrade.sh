@@ -32,3 +32,4 @@ log "marker end: $(adb shell cat /data/data/$PKG/files/marker.txt 2>&1 | tr -d '
 log "versionCode end: $(adb shell dumpsys package $PKG | grep -m1 versionCode)"
 adb logcat -d > /tmp/upgrade-logcat.txt 2>&1
 exit 0
+# run 1
