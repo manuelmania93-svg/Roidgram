@@ -4,6 +4,9 @@ name: Roidgram oversize compressor prototype
 # sample. This is NOT the 4 GB to 2 GB validation.
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - proto/oversize-compressor
 
 permissions:
   contents: read
