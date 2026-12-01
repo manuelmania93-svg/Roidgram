@@ -1,0 +1,178 @@
+package com.radolyn.ayugram.transfer;
+
+import android.content.Context;
+import android.graphics.Typeface;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.UserConfig;
+import org.telegram.ui.ActionBar.ActionBar;
+import org.telegram.ui.ActionBar.AlertDialog;
+import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.Theme;
+
+import java.util.ArrayList;
+
+/** Simple list of locked-transfer jobs with Resume / Pause / Retry failed / Resend uncertain / Remove. */
+public class LockedTransfersActivity extends BaseFragment implements LockedTransferRunner.Listener {
+    private LinearLayout list;
+    private Context ctx;
+
+    @Override
+    public View createView(Context context) {
+        ctx = context;
+        actionBar.setBackButtonImage(org.telegram.messenger.R.drawable.ic_ab_back);
+        actionBar.setAllowOverlayTitle(true);
+        actionBar.setTitle("Locked transfers");
+        actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
+            @Override
+            public void onItemClick(int id) {
+                if (id == -1) {
+                    finishFragment();
+                }
+            }
+        });
+        ScrollView scroll = new ScrollView(context);
+        scroll.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
+        list = new LinearLayout(context);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(AndroidUtilities.dp(16), AndroidUtilities.dp(12), AndroidUtilities.dp(16), AndroidUtilities.dp(24));
+        scroll.addView(list);
+        fragmentView = scroll;
+        rebuild();
+        return fragmentView;
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        LockedTransferRunner.setListener(this);
+        rebuild();
+    }
+
+    @Override
+    public void onPause() {
+        super.onPause();
+        LockedTransferRunner.setListener(null);
+    }
+
+    @Override
+    public void onChanged() {
+        rebuild();
+    }
+
+    private TextView text(String s, boolean bold, boolean gray) {
+        TextView t = new TextView(ctx);
+        t.setText(s);
+        t.setTextSize(bold ? 16 : 14);
+        t.setTextColor(Theme.getColor(gray ? Theme.key_windowBackgroundWhiteGrayText : Theme.key_windowBackgroundWhiteBlackText));
+        if (bold) {
+            t.setTypeface(Typeface.DEFAULT_BOLD);
+        }
+        t.setPadding(0, AndroidUtilities.dp(2), 0, AndroidUtilities.dp(2));
+        return t;
+    }
+
+    private Button button(String s, View.OnClickListener l) {
+        Button b = new Button(ctx);
+        b.setText(s);
+        b.setAllCaps(false);
+        b.setOnClickListener(l);
+        return b;
+    }
+
+    private void rebuild() {
+        if (list == null) {
+            return;
+        }
+        list.removeAllViews();
+        ArrayList<LockedTransferJob> jobs = LockedTransferStore.all();
+        if (jobs.isEmpty()) {
+            list.addView(text("No locked transfers yet.", true, false));
+            list.addView(text("Forwarding messages from a chat with restricted saving creates a job here. A job survives app restarts and can be resumed without selecting again. Unrestricted chats keep using normal forwarding.", false, true));
+            return;
+        }
+        for (LockedTransferJob j : jobs) {
+            list.addView(card(j));
+        }
+    }
+
+    private View card(LockedTransferJob j) {
+        LinearLayout c = new LinearLayout(ctx);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(0, AndroidUtilities.dp(10), 0, AndroidUtilities.dp(14));
+        boolean running = LockedTransferRunner.getCurrent() == j;
+        int total = j.ids.size();
+        c.addView(text((j.title.isEmpty() ? "Chat " + j.sourceDialogId : j.title) + "  (account " + (j.account + 1) + ")", true, false));
+        c.addView(text("Sent " + j.count(LockedTransferJob.SENT) + " of " + total
+                + "  |  pending " + j.count(LockedTransferJob.PENDING)
+                + "  |  failed " + j.count(LockedTransferJob.FAILED)
+                + "  |  uncertain " + j.count(LockedTransferJob.UNCERTAIN)
+                + (j.threadId != 0 ? "  |  into a topic" : ""), false, false));
+        if (running) {
+            c.addView(text(LockedTransferRunner.getStatus(), false, true));
+        } else if (j.lastError != null) {
+            c.addView(text(j.lastError, false, true));
+        }
+        int u = j.count(LockedTransferJob.UNCERTAIN);
+        if (u > 0) {
+            c.addView(text("Uncertain items were being uploaded when the transfer stopped. They may or may not have arrived, so they are held and never resent automatically.", false, true));
+        }
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.START);
+        if (running) {
+            row.addView(button("Pause", v -> LockedTransferRunner.pause()));
+        } else {
+            if (j.hasPending()) {
+                row.addView(button("Resume", v -> {
+                    if (LockedTransferRunner.isRunning()) {
+                        android.widget.Toast.makeText(ctx, "Another transfer is running. Pause it first; this one starts after it finishes.", android.widget.Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    LockedTransferRunner.start(j, null);
+                }));
+            }
+            if (j.count(LockedTransferJob.FAILED) > 0) {
+                row.addView(button("Retry failed", v -> {
+                    j.requeue(LockedTransferJob.FAILED);
+                    j.lastError = null;
+                    LockedTransferStore.changed();
+                    rebuild();
+                }));
+            }
+            if (u > 0) {
+                row.addView(button("Resend uncertain", v -> {
+                    AlertDialog.Builder b = new AlertDialog.Builder(ctx);
+                    b.setTitle("Resend " + u + " uncertain item(s)?");
+                    b.setMessage("They may already be in the target chat. Resending can create duplicates there. Check the target chat first if you are unsure.");
+                    b.setPositiveButton("Resend anyway", (d, w) -> {
+                        j.requeue(LockedTransferJob.UNCERTAIN);
+                        LockedTransferStore.changed();
+                        rebuild();
+                    });
+                    b.setNegativeButton("Cancel", null);
+                    showDialog(b.create());
+                }));
+            }
+            row.addView(button("Remove", v -> {
+                AlertDialog.Builder b = new AlertDialog.Builder(ctx);
+                b.setTitle("Remove this job?");
+                b.setMessage("Only the job record is removed. Nothing is deleted from either chat, and files on your device are not touched.");
+                b.setPositiveButton("Remove", (d, w) -> {
+                    LockedTransferStore.remove(j);
+                    rebuild();
+                });
+                b.setNegativeButton("Cancel", null);
+                showDialog(b.create());
+            }));
+        }
+        c.addView(row);
+        return c;
+    }
+}

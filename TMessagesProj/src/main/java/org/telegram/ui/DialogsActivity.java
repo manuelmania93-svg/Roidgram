@@ -3583,6 +3583,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             ActionBarMenuItem chatStatsItem = menu.addItem(-48, R.drawable.msg_stats);
             chatStatsItem.setContentDescription("TeleMap");
             chatStatsItem.setOnClickListener(v -> showChatStats());
+            ActionBarMenuItem lockedQueueItem = menu.addItem(-49, R.drawable.msg_download);
+            lockedQueueItem.setContentDescription("Locked transfers");
+            lockedQueueItem.setOnClickListener(v -> presentFragment(new com.radolyn.ayugram.transfer.LockedTransfersActivity()));
             speedItem = menu.addItem(-47, R.drawable.avd_speed);
             AndroidUtilities.removeFromParent(speedItem);
             speedItem.setOnClickListener(v -> showDialog(new PremiumFeatureBottomSheet(DialogsActivity.this, PremiumPreviewFragment.PREMIUM_FEATURE_DOWNLOAD_SPEED, true)));

@@ -682,6 +682,10 @@
             android:foregroundServiceType="dataSync"
         />
         <service
+            android:name="com.radolyn.ayugram.transfer.LockedTransferService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <service
             android:name=".ImportingService"
             android:enabled="true"
             android:exported="true"

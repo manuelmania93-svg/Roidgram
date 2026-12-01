@@ -15724,6 +15724,7 @@ public class ChatActivity extends BaseFragment implements
         }
         ArrayList<MessageObject> chunk = chunks.get(index);
         if (ayuForwardModes.get(index)) {
+            if (scheduleDate != 0 || payStars != 0) {
             getAyuForwardHandler().forwardMessages(chunk, targetDid, false, hideCaption, notify, scheduleDate, payStars, shouldContinue -> {
                 if (!shouldContinue) {
                     String failureReason = getAyuForwardHandler().consumeLastFailureReason();
@@ -15740,6 +15741,17 @@ public class ChatActivity extends BaseFragment implements
                 }
                 forwardMessagesByChunks(chunks, ayuForwardModes, index + 1, targetDid, fromMyName, hideCaption, notify, scheduleDate, payStars, resourcesProvider, clearWaitingOnError);
             });
+            return;
+            }
+            // Locked-source content goes through the persisted job queue (small batches,
+            // resumable, foreground service) instead of one in-memory run.
+            MessageObject threadTop = (targetDid == dialog_id) ? getThreadMessage() : null;
+            String queueTitle = currentChat != null ? currentChat.title : (currentUser != null ? UserObject.getUserName(currentUser) : "");
+            com.radolyn.ayugram.transfer.LockedTransferJob queuedJob = com.radolyn.ayugram.transfer.LockedTransferRunner.enqueue(
+                    currentAccount, chunk.get(0).getDialogId(), targetDid, threadTop != null ? threadTop.getId() : 0, hideCaption, notify, queueTitle, chunk);
+            com.radolyn.ayugram.transfer.LockedTransferRunner.start(queuedJob, threadTop);
+            android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Locked transfer queued: " + chunk.size() + " items. Use the queue icon in the chat list to watch, pause or resume.", android.widget.Toast.LENGTH_LONG).show();
+            forwardMessagesByChunks(chunks, ayuForwardModes, index + 1, targetDid, fromMyName, hideCaption, notify, scheduleDate, payStars, resourcesProvider, clearWaitingOnError);
             return;
         }
         int result = getSendMessagesHelper().sendMessage(chunk, targetDid, fromMyName, hideCaption, notify, scheduleDate, 0, getThreadMessage(), -1, payStars, getSendMonoForumPeerId(), getSendMessageSuggestionParams());

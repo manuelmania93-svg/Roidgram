@@ -98,6 +98,17 @@ public class AyuForward {
         void onComplete(boolean shouldContinue);
     }
 
+    public interface ItemListener {
+        void onItemStart(MessageObject messageObject);
+        void onItemDone(MessageObject messageObject, boolean sent);
+    }
+
+    private volatile ItemListener itemListener;
+
+    public void setItemListener(ItemListener listener) {
+        this.itemListener = listener;
+    }
+
     private final ChatActivity parentFragment;
     private final int currentAccount;
     private final MessageObject replyToTopMessage;
@@ -342,9 +353,19 @@ public class AyuForward {
                 }
 
                 ForwardGroupState groupState = consumeGroupState(messageObject, groupInfos);
+                ItemListener il = itemListener;
+                if (il != null) {
+                    il.onItemStart(messageObject);
+                }
                 if (!forwardSingleMessage(messageObject, targetDialogId, hideCaption, notify, scheduleDate, payStars, groupState)) {
+                    if (il != null) {
+                        il.onItemDone(messageObject, false);
+                    }
                     onMessageSkipped();
                     continue;
+                }
+                if (il != null) {
+                    il.onItemDone(messageObject, true);
                 }
                 onMessageSent();
             }

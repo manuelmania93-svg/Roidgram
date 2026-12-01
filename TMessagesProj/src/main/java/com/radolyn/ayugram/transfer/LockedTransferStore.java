@@ -1,0 +1,149 @@
+package com.radolyn.ayugram.transfer;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.FileLog;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.util.ArrayList;
+
+/** Persists locked-transfer jobs. Whatever was in flight at load time becomes uncertain. */
+public class LockedTransferStore {
+    private static final ArrayList<LockedTransferJob> jobs = new ArrayList<>();
+    private static boolean loaded;
+
+    private static File file() {
+        return new File(ApplicationLoader.getFilesDirFixed(), "locked_transfer_jobs.json");
+    }
+
+    public static synchronized ArrayList<LockedTransferJob> all() {
+        ensureLoaded();
+        return new ArrayList<>(jobs);
+    }
+
+    public static synchronized boolean hasUnfinished() {
+        ensureLoaded();
+        for (LockedTransferJob j : jobs) {
+            if (j.isUnfinished()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static synchronized void add(LockedTransferJob job) {
+        ensureLoaded();
+        jobs.add(job);
+        save();
+    }
+
+    public static synchronized void remove(LockedTransferJob job) {
+        ensureLoaded();
+        jobs.remove(job);
+        save();
+    }
+
+    public static synchronized void changed() {
+        ensureLoaded();
+        save();
+    }
+
+    private static void ensureLoaded() {
+        if (loaded) {
+            return;
+        }
+        loaded = true;
+        try {
+            File f = file();
+            if (!f.exists()) {
+                return;
+            }
+            byte[] data = new byte[(int) f.length()];
+            try (FileInputStream in = new FileInputStream(f)) {
+                int off = 0;
+                while (off < data.length) {
+                    int r = in.read(data, off, data.length - off);
+                    if (r < 0) break;
+                    off += r;
+                }
+            }
+            JSONArray arr = new JSONArray(new String(data, "UTF-8"));
+            boolean settled = false;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.getJSONObject(i);
+                LockedTransferJob j = new LockedTransferJob();
+                j.id = o.getString("id");
+                j.account = o.getInt("account");
+                j.sourceDialogId = o.getLong("source");
+                j.targetDialogId = o.getLong("target");
+                j.threadId = o.optInt("thread", 0);
+                j.sourceHash = o.optLong("sourceHash");
+                j.targetHash = o.optLong("targetHash");
+                j.hideCaption = o.optBoolean("hideCaption");
+                j.notify = o.optBoolean("notify", true);
+                j.title = o.optString("title", "");
+                j.createdAt = o.optLong("created");
+                j.lastError = o.optString("error", null);
+                JSONArray ids = o.getJSONArray("ids");
+                String st = o.getString("states");
+                ArrayList<Integer> list = new ArrayList<>();
+                for (int k = 0; k < ids.length(); k++) {
+                    list.add(ids.getInt(k));
+                }
+                j.setIds(list);
+                for (int k = 0; k < st.length() && k < j.states.length; k++) {
+                    j.states[k] = st.charAt(k);
+                }
+                if (j.settleInflight() > 0) {
+                    settled = true;
+                }
+                jobs.add(j);
+            }
+            if (settled) {
+                save();
+            }
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static void save() {
+        try {
+            JSONArray arr = new JSONArray();
+            for (LockedTransferJob j : jobs) {
+                JSONObject o = new JSONObject();
+                o.put("id", j.id);
+                o.put("account", j.account);
+                o.put("source", j.sourceDialogId);
+                o.put("target", j.targetDialogId);
+                o.put("thread", j.threadId);
+                o.put("sourceHash", j.sourceHash);
+                o.put("targetHash", j.targetHash);
+                o.put("hideCaption", j.hideCaption);
+                o.put("notify", j.notify);
+                o.put("title", j.title);
+                o.put("created", j.createdAt);
+                if (j.lastError != null) {
+                    o.put("error", j.lastError);
+                }
+                o.put("ids", new JSONArray(j.ids));
+                o.put("states", new String(j.states));
+                arr.put(o);
+            }
+            File tmp = new File(file().getPath() + ".tmp");
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(arr.toString().getBytes("UTF-8"));
+                out.getFD().sync();
+            }
+            if (!tmp.renameTo(file())) {
+                file().delete();
+                tmp.renameTo(file());
+            }
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+    }
+}

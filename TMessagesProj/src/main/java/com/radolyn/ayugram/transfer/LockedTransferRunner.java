@@ -1,0 +1,451 @@
+package com.radolyn.ayugram.transfer;
+
+import android.content.Context;
+import android.content.Intent;
+import android.os.Build;
+import android.os.StatFs;
+
+import com.radolyn.ayugram.AyuForward;
+
+import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.FileLoader;
+import org.telegram.messenger.FileLog;
+import org.telegram.messenger.MessageObject;
+import org.telegram.messenger.MessagesController;
+import org.telegram.messenger.UserConfig;
+import org.telegram.messenger.Utilities;
+import org.telegram.tgnet.ConnectionsManager;
+import org.telegram.tgnet.TLObject;
+import org.telegram.tgnet.TLRPC;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+
+/**
+ * Runs one locked-content job at a time in small batches (one message or one album).
+ * Every state change is persisted before and after the upload. A foreground service keeps
+ * the process alive while a job runs.
+ *
+ * Staging: the only files this runner deletes are the ones its own batch downloaded
+ * (the file did not exist before the batch) and only after that item was sent.
+ * Files that already existed are never touched. At most one batch is staged at a time.
+ */
+public class LockedTransferRunner {
+    public interface Listener {
+        void onChanged();
+    }
+
+    private static final long LOW_SPACE_MARGIN = 256L * 1024 * 1024;
+    private static final int MAX_FAIL_STREAK = 5;
+
+    private static LockedTransferJob current;
+    private static AyuForward forward;
+    private static boolean stopRequested;
+    private static String status = "";
+    private static int failStreak;
+    private static final HashMap<Integer, MessageObject> cache = new HashMap<>();
+    private static MessageObject threadTop;
+    private static Listener listener;
+
+    public static void setListener(Listener l) {
+        listener = l;
+    }
+
+    public static boolean isRunning() {
+        return current != null;
+    }
+
+    public static LockedTransferJob getCurrent() {
+        return current;
+    }
+
+    public static String getStatus() {
+        return status;
+    }
+
+    public static String lowSpaceText(long need, long have) {
+        return "Low storage: need about " + (need >> 20) + " MB free, have " + (have >> 20) + " MB. Free some space, then Resume.";
+    }
+
+    /** Builds a job from the selected messages and starts it. Called from the chat hook. */
+    public static LockedTransferJob enqueue(int account, long sourceDialogId, long targetDialogId, int threadId, boolean hideCaption, boolean notify, String title, ArrayList<MessageObject> messages) {
+        LockedTransferJob job = new LockedTransferJob();
+        job.id = Long.toHexString(System.currentTimeMillis()) + Long.toHexString(Utilities.random.nextLong() & 0xffffff);
+        job.account = account;
+        job.sourceDialogId = sourceDialogId;
+        job.targetDialogId = targetDialogId;
+        job.threadId = threadId;
+        job.hideCaption = hideCaption;
+        job.notify = notify;
+        job.title = title == null ? "" : title;
+        job.createdAt = System.currentTimeMillis();
+        job.sourceHash = hashOf(account, sourceDialogId);
+        job.targetHash = hashOf(account, targetDialogId);
+        ArrayList<Integer> ids = new ArrayList<>();
+        for (MessageObject m : messages) {
+            if (m != null && m.messageOwner != null && m.getId() > 0) {
+                ids.add(m.getId());
+            }
+        }
+        job.setIds(ids);
+        LockedTransferStore.add(job);
+        if (current == null) {
+            for (MessageObject m : messages) {
+                if (m != null && m.getId() > 0) {
+                    cache.put(m.getId(), m);
+                }
+            }
+        }
+        return job;
+    }
+
+    private static long hashOf(int account, long dialogId) {
+        if (dialogId < 0) {
+            TLRPC.Chat c = MessagesController.getInstance(account).getChat(-dialogId);
+            if (c != null) {
+                return c.access_hash;
+            }
+        }
+        return 0;
+    }
+
+    public static void pause() {
+        if (current == null) {
+            return;
+        }
+        stopRequested = true;
+        status = "Pausing after the current item...";
+        if (forward != null) {
+            forward.requestStop();
+        }
+        changed();
+    }
+
+    public static void start(LockedTransferJob job, MessageObject preloadedThreadTop) {
+        AndroidUtilities.runOnUIThread(() -> startInternal(job, preloadedThreadTop));
+    }
+
+    private static void startInternal(LockedTransferJob job, MessageObject preloadedThreadTop) {
+        if (current != null) {
+            return;
+        }
+        if (!UserConfig.getInstance(job.account).isClientActivated()) {
+            job.lastError = "Account " + (job.account + 1) + " is not logged in.";
+            LockedTransferStore.changed();
+            changed();
+            return;
+        }
+        if (job.hasPending() == false) {
+            return;
+        }
+        current = job;
+        stopRequested = false;
+        failStreak = 0;
+        job.lastError = null;
+        threadTop = preloadedThreadTop;
+        status = "Starting...";
+        startService();
+        if (job.threadId != 0 && threadTop == null) {
+            status = "Loading destination topic...";
+            fetch(job.account, job.targetDialogId, job.targetHash, java.util.Collections.singletonList(job.threadId), (list, err) -> {
+                if (current != job) {
+                    return;
+                }
+                if (err != null || list.isEmpty()) {
+                    finish("Could not load the destination topic" + (err != null ? " (" + err + ")" : "") + ". Nothing was sent.");
+                    return;
+                }
+                threadTop = list.get(0);
+                begin(job);
+            });
+        } else {
+            begin(job);
+        }
+    }
+
+    private static void begin(LockedTransferJob job) {
+        forward = new AyuForward(job.account, threadTop, 0, null, 0, 0, null);
+        forward.setItemListener(new AyuForward.ItemListener() {
+            @Override
+            public void onItemStart(MessageObject m) {
+                job.markInflight(m.getId());
+                LockedTransferStore.changed();
+                changed();
+            }
+
+            @Override
+            public void onItemDone(MessageObject m, boolean sent) {
+                job.markDone(m.getId(), sent);
+                if (sent) {
+                    failStreak = 0;
+                } else {
+                    failStreak++;
+                }
+                LockedTransferStore.changed();
+                changed();
+            }
+        });
+        step();
+    }
+
+    private static void step() {
+        AndroidUtilities.runOnUIThread(() -> {
+            LockedTransferJob job = current;
+            if (job == null) {
+                return;
+            }
+            if (stopRequested) {
+                finish("Paused.");
+                return;
+            }
+            if (failStreak >= MAX_FAIL_STREAK) {
+                finish(MAX_FAIL_STREAK + " items in a row could not be sent. Paused; check the connection or the target chat.");
+                return;
+            }
+            int first = job.nextPendingIndex(0);
+            if (first < 0) {
+                finish(null);
+                return;
+            }
+            if (!cache.containsKey(job.ids.get(first))) {
+                ArrayList<Integer> want = new ArrayList<>();
+                for (int i = first; i < job.ids.size() && want.size() < 100; i++) {
+                    if (job.states[i] == LockedTransferJob.PENDING && !cache.containsKey(job.ids.get(i))) {
+                        want.add(job.ids.get(i));
+                    }
+                }
+                status = "Loading messages from the source chat...";
+                changed();
+                fetch(job.account, job.sourceDialogId, job.sourceHash, want, (list, err) -> {
+                    if (current != job) {
+                        return;
+                    }
+                    if (err != null) {
+                        finish("Could not load source messages (" + err + "). Paused.");
+                        return;
+                    }
+                    HashSet<Integer> got = new HashSet<>();
+                    for (MessageObject m : list) {
+                        cache.put(m.getId(), m);
+                        got.add(m.getId());
+                    }
+                    for (int id : want) {
+                        if (!got.contains(id)) {
+                            job.markMissing(id);
+                        }
+                    }
+                    LockedTransferStore.changed();
+                    step();
+                });
+                return;
+            }
+            long[] groups = new long[job.ids.size()];
+            for (int i = 0; i < groups.length; i++) {
+                MessageObject m = cache.get(job.ids.get(i));
+                groups[i] = m != null ? m.getGroupId() : 0;
+            }
+            List<Integer> batchIdx = job.nextBatch(groups, 10);
+            ArrayList<MessageObject> batch = new ArrayList<>();
+            long need = 0;
+            for (int i : batchIdx) {
+                MessageObject m = cache.get(job.ids.get(i));
+                if (m != null) {
+                    batch.add(m);
+                    need += Math.max(0, m.getSize());
+                }
+            }
+            if (batch.isEmpty()) {
+                for (int i : batchIdx) {
+                    job.markMissing(job.ids.get(i));
+                }
+                LockedTransferStore.changed();
+                step();
+                return;
+            }
+            long have = freeSpace();
+            long required = need + need / 10 + LOW_SPACE_MARGIN;
+            if (have >= 0 && have < required) {
+                finish(lowSpaceText(required, have));
+                return;
+            }
+            // Remember which files already existed, so cleanup only removes what this batch created.
+            HashSet<String> preexisting = new HashSet<>();
+            for (MessageObject m : batch) {
+                File f = pathOf(job.account, m);
+                if (f != null && f.exists()) {
+                    preexisting.add(f.getAbsolutePath());
+                }
+            }
+            int done = job.count(LockedTransferJob.SENT);
+            status = "Sending " + (done + 1) + " of " + job.ids.size() + "...";
+            changed();
+            forward.forwardMessages(batch, job.targetDialogId, false, job.hideCaption, job.notify, 0, 0, shouldContinue -> {
+                job.settleInflight();
+                for (MessageObject m : batch) {
+                    int idx = job.indexOf(m.getId());
+                    if (idx >= 0 && job.states[idx] == LockedTransferJob.SENT) {
+                        File f = pathOf(job.account, m);
+                        if (f != null && f.exists() && !preexisting.contains(f.getAbsolutePath())) {
+                            try {
+                                f.delete();
+                            } catch (Throwable e) {
+                                FileLog.e(e);
+                            }
+                        }
+                        cache.remove(m.getId());
+                    }
+                }
+                LockedTransferStore.changed();
+                if (!shouldContinue) {
+                    String reason = forward != null ? forward.consumeLastFailureReason() : null;
+                    finish(stopRequested ? "Paused." : (reason != null && reason.length() > 0 ? reason : "Stopped."));
+                    return;
+                }
+                step();
+            });
+        });
+    }
+
+    private static File pathOf(int account, MessageObject m) {
+        try {
+            return FileLoader.getInstance(account).getPathToMessage(m.messageOwner);
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private static long freeSpace() {
+        try {
+            StatFs fs = new StatFs(ApplicationLoader.getFilesDirFixed().getPath());
+            return fs.getAvailableBytes();
+        } catch (Throwable e) {
+            return -1;
+        }
+    }
+
+    private static void finish(String error) {
+        LockedTransferJob job = current;
+        if (job != null) {
+            job.settleInflight();
+            job.lastError = error;
+            LockedTransferStore.changed();
+        }
+        if (forward != null) {
+            forward.setItemListener(null);
+            forward.dispose();
+        }
+        forward = null;
+        current = null;
+        cache.clear();
+        status = error == null ? "Done." : error;
+        stopService();
+        changed();
+        if (error == null) {
+            for (LockedTransferJob next : LockedTransferStore.all()) {
+                if (next != job && next.hasPending() && next.lastError == null && UserConfig.getInstance(next.account).isClientActivated()) {
+                    startInternal(next, null);
+                    break;
+                }
+            }
+        }
+    }
+
+    /** Called by the service when the system stops it (for example the dataSync time limit). */
+    public static void onServiceTimeout() {
+        AndroidUtilities.runOnUIThread(() -> {
+            if (current != null) {
+                stopRequested = true;
+                if (forward != null) {
+                    forward.requestStop();
+                }
+                current.lastError = "Android stopped the background service (time limit). Tap Resume.";
+            }
+        });
+    }
+
+    private static void changed() {
+        AndroidUtilities.runOnUIThread(() -> {
+            LockedTransferService.update();
+            if (listener != null) {
+                listener.onChanged();
+            }
+        });
+    }
+
+    private static void startService() {
+        try {
+            Context c = ApplicationLoader.applicationContext;
+            Intent i = new Intent(c, LockedTransferService.class);
+            if (Build.VERSION.SDK_INT >= 26) {
+                c.startForegroundService(i);
+            } else {
+                c.startService(i);
+            }
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static void stopService() {
+        try {
+            Context c = ApplicationLoader.applicationContext;
+            c.stopService(new Intent(c, LockedTransferService.class));
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+    }
+
+    public interface FetchCallback {
+        void done(ArrayList<MessageObject> list, String error);
+    }
+
+    /** Loads messages by id. Channels use the stored access hash, so no chat cache is needed. */
+    public static void fetch(int account, long dialogId, long hash, List<Integer> ids, FetchCallback cb) {
+        TLObject req;
+        if (dialogId <= -1000000000000L) {
+            TLRPC.TL_channels_getMessages r = new TLRPC.TL_channels_getMessages();
+            TLRPC.TL_inputChannel ic = new TLRPC.TL_inputChannel();
+            ic.channel_id = -dialogId - 1000000000000L;
+            ic.access_hash = hash;
+            TLRPC.Chat live = MessagesController.getInstance(account).getChat(ic.channel_id);
+            if (live != null) {
+                r.channel = MessagesController.getInputChannel(live);
+            } else {
+                r.channel = ic;
+            }
+            r.id.addAll(ids);
+            req = r;
+        } else {
+            TLRPC.TL_messages_getMessages r = new TLRPC.TL_messages_getMessages();
+            r.id.addAll(ids);
+            req = r;
+        }
+        ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+            if (error != null) {
+                if (error.text != null && error.text.startsWith("FLOOD_WAIT_")) {
+                    int wait = Math.max(1, Utilities.parseInt(error.text.substring("FLOOD_WAIT_".length())));
+                    AndroidUtilities.runOnUIThread(() -> fetch(account, dialogId, hash, ids, cb), (wait + 1) * 1000L);
+                    return;
+                }
+                cb.done(null, error.text);
+                return;
+            }
+            TLRPC.messages_Messages res = (TLRPC.messages_Messages) response;
+            MessagesController.getInstance(account).putUsers(res.users, false);
+            MessagesController.getInstance(account).putChats(res.chats, false);
+            ArrayList<MessageObject> out = new ArrayList<>();
+            for (TLRPC.Message m : res.messages) {
+                if (m == null || m instanceof TLRPC.TL_messageEmpty) {
+                    continue;
+                }
+                m.dialog_id = dialogId;
+                out.add(new MessageObject(account, m, false, false));
+            }
+            cb.done(out, null);
+        }));
+    }
+}
