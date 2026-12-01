@@ -3507,6 +3507,11 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
         ActionBarMenu menu = actionBar.createMenu();
         menu.setTranslationX(-dp(5));
+        if (initialDialogsType == DIALOGS_TYPE_DEFAULT && folderId == 0 && communityId == 0) {
+            ActionBarMenuItem lockedQueueItem = menu.addItem(-49, R.drawable.msg_download);
+            lockedQueueItem.setContentDescription("Locked transfers");
+            lockedQueueItem.setOnClickListener(v -> presentFragment(new com.radolyn.ayugram.transfer.LockedTransfersActivity()));
+        }
         searchItem = menu.addItem(0, R.drawable.outline_header_search).setIsSearchField(true, false);
         searchItem.setOnClickListener(v -> {
             showSearch(true, false, true);
@@ -3583,9 +3588,6 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             ActionBarMenuItem chatStatsItem = menu.addItem(-48, R.drawable.msg_stats);
             chatStatsItem.setContentDescription("TeleMap");
             chatStatsItem.setOnClickListener(v -> showChatStats());
-            ActionBarMenuItem lockedQueueItem = menu.addItem(-49, R.drawable.msg_download);
-            lockedQueueItem.setContentDescription("Locked transfers");
-            lockedQueueItem.setOnClickListener(v -> presentFragment(new com.radolyn.ayugram.transfer.LockedTransfersActivity()));
             speedItem = menu.addItem(-47, R.drawable.avd_speed);
             AndroidUtilities.removeFromParent(speedItem);
             speedItem.setOnClickListener(v -> showDialog(new PremiumFeatureBottomSheet(DialogsActivity.this, PremiumPreviewFragment.PREMIUM_FEATURE_DOWNLOAD_SPEED, true)));
@@ -14527,6 +14529,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             io.setTranslationY(-dp(64));
             return;
         }
+
+        io.add(R.drawable.msg_download, "Locked transfers", () -> presentFragment(new com.radolyn.ayugram.transfer.LockedTransfersActivity()));
 
         if (NekoConfig.navigationDrawerEnabled.Bool()) {
             io.add(R.drawable.msg_recent, getString(R.string.RecentChats), () -> {
