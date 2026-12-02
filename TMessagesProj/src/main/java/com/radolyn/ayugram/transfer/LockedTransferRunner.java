@@ -366,6 +366,10 @@ public class LockedTransferRunner {
         current = null;
         cache.clear();
         status = error == null ? "Done." : error;
+        if (error != null) {
+            final String shown = "Locked transfer stopped: " + error;
+            AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, shown, android.widget.Toast.LENGTH_LONG).show());
+        }
         stopService();
         changed();
         if (error == null) {

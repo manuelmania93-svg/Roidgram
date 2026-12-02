@@ -434,6 +434,7 @@ public class AyuForward {
 
         if (document != null) {
             if (file == null) {
+                setFailureReason("The source file is not on the phone (download missing or failed).");
                 return false;
             }
 
@@ -462,6 +463,7 @@ public class AyuForward {
                     if (!cr.ok || cr.file == null || cr.file.length() >= limit) {
                         FileLog.e("oversize compress failed: " + cr.reason);
                         updateForwardingState("Video could not be compressed under the limit: " + cr.reason);
+                        setFailureReason("Video could not be compressed under 2 GB: " + cr.reason);
                         return false;
                     }
                     file = cr.file;
