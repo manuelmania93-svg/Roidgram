@@ -2364,6 +2364,31 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         }
     }
 
+    /** v4.6 diagnostic: for a file over 2 GB say which forward route was picked and why. */
+    private void diagRouteForBigFile(ArrayList<MessageObject> messages) {
+        try {
+            long limit = AyuForward.uploadLimitFor(currentAccount);
+            MessageObject big = null;
+            for (MessageObject m : messages) {
+                if (m != null && m.getDocument() != null && m.getDocument().size >= limit) {
+                    big = m;
+                    break;
+                }
+            }
+            if (big == null) {
+                return;
+            }
+            boolean full = hasFullAyuForwardMessages(messages);
+            boolean ayu = hasAyuForwardMessages(messages);
+            boolean msgNoFwd = big.messageOwner != null && big.messageOwner.noforwards;
+            final String text = "Over 2 GB file. Route: " + (full ? "protected chat, will ask" : (ayu ? "protected message, will ask" : "NORMAL Telegram forward (chat/message not flagged protected)"))
+                    + ". video=" + big.isVideo() + " msgNoForwards=" + msgNoFwd + " chatProtected=" + full;
+            AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, text, android.widget.Toast.LENGTH_LONG).show());
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+    }
+
     /** v4.6 diagnostic: tell the user when the over-2 GB question is skipped and the old path runs. */
     private void diagToastOversize(ArrayList<MessageObject> messages, long limit, String reason) {
         try {
@@ -2526,6 +2551,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             });
             return 0;
         }
+        diagRouteForBigFile(messages);
         if (hasFullAyuForwardMessages(messages)) {
             Runnable goAyu = () -> {
                 AyuForward handler = new AyuForward(currentAccount, replyToTopMsg, 0, null, 0, monoForumPeerId, suggestionParams);
