@@ -129,8 +129,8 @@ public class AyuForward {
         if (test > 0) {
             return test;
         }
-        boolean premium = AccountInstance.getInstance(account).getUserConfig().isPremium();
-        return premium ? FileLoader.DEFAULT_MAX_FILE_SIZE_PREMIUM : FileLoader.DEFAULT_MAX_FILE_SIZE;
+        // Fixed 2 GB target for every account, Premium included (user's choice).
+        return FileLoader.DEFAULT_MAX_FILE_SIZE;
     }
 
     public void setItemListener(ItemListener listener) {

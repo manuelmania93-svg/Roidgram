@@ -2314,13 +2314,13 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             }
             final long sourceDialog = dialog;
             final ArrayList<MessageObject> copy = new ArrayList<>(messages);
-            String msg = (count == 1 ? "This video is " : count + " videos are over the limit. The biggest is ")
-                    + (biggest / (1024 * 1024)) + " MB. Your upload limit is " + (limit / (1024 * 1024))
-                    + " MB, so Telegram would refuse it after the whole upload.\n\nLocked transfer compresses it into one MP4 under the limit and sends it in the background.";
+            String msg = (count == 1 ? "This video is " : count + " videos are over 2 GB. The biggest is ")
+                    + (biggest / (1024 * 1024)) + " MB, over " + (limit / (1024 * 1024)) + " MB."
+                    + "\n\nCompress to under 2 GB and send in the background? Locked transfer shows a notification and can resume after a dropped connection.";
             AlertDialog.Builder b = new AlertDialog.Builder(fragment.getParentActivity());
-            b.setTitle("Video over the upload limit");
+            b.setTitle("Video over 2 GB");
             b.setMessage(msg);
-            b.setPositiveButton("Use Locked transfer", (d, w) -> {
+            b.setPositiveButton("Compress and send", (d, w) -> {
                 try {
                     String title = "";
                     TLRPC.Chat chat = getMessagesController().getChat(-peer);
