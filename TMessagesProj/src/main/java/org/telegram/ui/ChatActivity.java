@@ -37878,6 +37878,25 @@ public class ChatActivity extends BaseFragment implements
         if ((messagePreviewParams == null && (!fragment.isQuote || replyingMessageObject == null) || fragment.isQuote && replyingMessageObject == null) && forwardingMessage == null && selectedMessagesIds[0].size() == 0 && selectedMessagesIds[1].size() == 0) {
             return false;
         }
+        try {
+            long diagBig = 0;
+            int diagN = 0;
+            if (forwardingMessage != null) {
+                diagN = 1;
+                if (forwardingMessage.getDocument() != null) diagBig = forwardingMessage.getDocument().size;
+            } else {
+                for (int a = 1; a >= 0; a--) {
+                    for (int b = 0; b < selectedMessagesIds[a].size(); b++) {
+                        MessageObject mo = selectedMessagesIds[a].valueAt(b);
+                        diagN++;
+                        if (mo != null && mo.getDocument() != null && mo.getDocument().size > diagBig) diagBig = mo.getDocument().size;
+                    }
+                }
+            }
+            final String diagText = "v4.7 forward picked: " + diagN + " msg, biggest file " + (diagBig / (1024 * 1024)) + " MB, targets " + (dids == null ? 0 : dids.size());
+            android.widget.Toast.makeText(getParentActivity() != null ? getParentActivity() : ApplicationLoader.applicationContext, diagText, android.widget.Toast.LENGTH_LONG).show();
+        } catch (Throwable ignore) {
+        }
         ArrayList<MessageObject> fmessages = new ArrayList<>();
         if (forwardingMessage != null) {
             if (forwardingMessageGroup != null) {
