@@ -2275,20 +2275,98 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         AndroidUtilities.runOnUIThread(() -> onAsyncFailure.run(sendError, failureReason));
     }
 
+    /**
+     * Normal forward of a video that is over the upload limit: Telegram would refuse it after the upload.
+     * Ask first and offer the Locked transfer queue (it compresses the video into one MP4). Returns true
+     * when a question is shown; the chosen action then runs by itself. Returns false when nothing is oversize,
+     * so the caller continues as before.
+     */
+    private boolean offerQueueForOversizeVideo(ArrayList<MessageObject> messages, long peer, MessageObject replyToTopMsg, boolean hideCaption, boolean notify, int scheduleDate, long payStars, Runnable sendAnyway) {
+        try {
+            if (messages == null || messages.isEmpty() || scheduleDate != 0 || payStars != 0) {
+                return false;
+            }
+            long limit = AyuForward.uploadLimitFor(currentAccount);
+            long dialog = 0;
+            long biggest = 0;
+            int count = 0;
+            for (int i = 0; i < messages.size(); i++) {
+                MessageObject m = messages.get(i);
+                if (m == null || m.messageOwner == null || m.getId() <= 0) {
+                    return false;
+                }
+                if (i == 0) {
+                    dialog = m.getDialogId();
+                } else if (m.getDialogId() != dialog) {
+                    return false;
+                }
+                if (m.isVideo() && !m.isGif() && m.getDocument() != null && m.getDocument().size >= limit) {
+                    count++;
+                    biggest = Math.max(biggest, m.getDocument().size);
+                }
+            }
+            if (count == 0) {
+                return false;
+            }
+            BaseFragment fragment = LaunchActivity.getLastFragment();
+            if (fragment == null || fragment.getParentActivity() == null) {
+                return false;
+            }
+            final long sourceDialog = dialog;
+            final ArrayList<MessageObject> copy = new ArrayList<>(messages);
+            String msg = (count == 1 ? "This video is " : count + " videos are over the limit. The biggest is ")
+                    + (biggest / (1024 * 1024)) + " MB. Your upload limit is " + (limit / (1024 * 1024))
+                    + " MB, so Telegram would refuse it after the whole upload.\n\nLocked transfer compresses it into one MP4 under the limit and sends it in the background.";
+            AlertDialog.Builder b = new AlertDialog.Builder(fragment.getParentActivity());
+            b.setTitle("Video over the upload limit");
+            b.setMessage(msg);
+            b.setPositiveButton("Use Locked transfer", (d, w) -> {
+                try {
+                    String title = "";
+                    TLRPC.Chat chat = getMessagesController().getChat(-peer);
+                    if (chat != null) {
+                        title = chat.title;
+                    } else if (peer > 0) {
+                        TLRPC.User user = getMessagesController().getUser(peer);
+                        title = user != null ? UserObject.getUserName(user) : "";
+                    }
+                    com.radolyn.ayugram.transfer.LockedTransferJob job = com.radolyn.ayugram.transfer.LockedTransferRunner.enqueue(
+                            currentAccount, sourceDialog, peer, replyToTopMsg != null ? replyToTopMsg.getId() : 0, hideCaption, notify, title, copy);
+                    com.radolyn.ayugram.transfer.LockedTransferRunner.start(job, replyToTopMsg);
+                    android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Locked transfer queued: " + copy.size() + " items. Use the queue icon in the chat list to watch, pause or resume.", android.widget.Toast.LENGTH_LONG).show();
+                } catch (Throwable e) {
+                    FileLog.e(e);
+                }
+            });
+            b.setNeutralButton("Send anyway", (d, w) -> sendAnyway.run());
+            b.setNegativeButton("Cancel", null);
+            AndroidUtilities.runOnUIThread(() -> fragment.showDialog(b.create()));
+            return true;
+        } catch (Throwable e) {
+            FileLog.e(e);
+            return false;
+        }
+    }
+
     private int sendMessageSmartChunks(ArrayList<ArrayList<MessageObject>> chunks, ArrayList<Boolean> ayuForwardModes, int index, boolean asyncContinuation, final long peer, boolean forwardFromMyName, boolean hideCaption, boolean notify, int scheduleDate, int scheduleRepeatPeriod, MessageObject replyToTopMsg, int video_timestamp, long payStars, long monoForumPeerId, MessageSuggestionParams suggestionParams, Utilities.Callback2<Integer, String> onAsyncFailure) {
         if (index >= chunks.size()) {
             return 0;
         }
         ArrayList<MessageObject> chunk = chunks.get(index);
         if (ayuForwardModes.get(index)) {
-            AyuForward handler = new AyuForward(currentAccount, replyToTopMsg, 0, null, 0, monoForumPeerId, suggestionParams);
-            handler.forwardMessages(chunk, peer, false, hideCaption, notify, scheduleDate, payStars, index, chunks.size(), shouldContinue -> {
-                if (!shouldContinue) {
-                    notifyForwardChunkFailure(onAsyncFailure, 0, handler.consumeLastFailureReason());
-                    return;
-                }
-                sendMessageSmartChunks(chunks, ayuForwardModes, index + 1, true, peer, forwardFromMyName, hideCaption, notify, scheduleDate, scheduleRepeatPeriod, replyToTopMsg, video_timestamp, payStars, monoForumPeerId, suggestionParams, onAsyncFailure);
-            });
+            Runnable goAyuChunk = () -> {
+                AyuForward handler = new AyuForward(currentAccount, replyToTopMsg, 0, null, 0, monoForumPeerId, suggestionParams);
+                handler.forwardMessages(chunk, peer, false, hideCaption, notify, scheduleDate, payStars, index, chunks.size(), shouldContinue -> {
+                    if (!shouldContinue) {
+                        notifyForwardChunkFailure(onAsyncFailure, 0, handler.consumeLastFailureReason());
+                        return;
+                    }
+                    sendMessageSmartChunks(chunks, ayuForwardModes, index + 1, true, peer, forwardFromMyName, hideCaption, notify, scheduleDate, scheduleRepeatPeriod, replyToTopMsg, video_timestamp, payStars, monoForumPeerId, suggestionParams, onAsyncFailure);
+                });
+            };
+            if (!offerQueueForOversizeVideo(chunk, peer, replyToTopMsg, hideCaption, notify, scheduleDate, payStars, goAyuChunk)) {
+                goAyuChunk.run();
+            }
             return 0;
         }
         int result = sendMessageInternal(chunk, peer, forwardFromMyName, hideCaption, notify, scheduleDate, scheduleRepeatPeriod, replyToTopMsg, video_timestamp, payStars, monoForumPeerId, suggestionParams);
@@ -2414,12 +2492,17 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             return 0;
         }
         if (hasFullAyuForwardMessages(messages)) {
-            AyuForward handler = new AyuForward(currentAccount, replyToTopMsg, 0, null, 0, monoForumPeerId, suggestionParams);
-            handler.forwardMessages(messages, peer, false, hideCaption, notify, scheduleDate, payStars, shouldContinue -> {
-                if (!shouldContinue) {
-                    notifyForwardChunkFailure(onAsyncFailure, 0, handler.consumeLastFailureReason());
-                }
-            });
+            Runnable goAyu = () -> {
+                AyuForward handler = new AyuForward(currentAccount, replyToTopMsg, 0, null, 0, monoForumPeerId, suggestionParams);
+                handler.forwardMessages(messages, peer, false, hideCaption, notify, scheduleDate, payStars, shouldContinue -> {
+                    if (!shouldContinue) {
+                        notifyForwardChunkFailure(onAsyncFailure, 0, handler.consumeLastFailureReason());
+                    }
+                });
+            };
+            if (!offerQueueForOversizeVideo(messages, peer, replyToTopMsg, hideCaption, notify, scheduleDate, payStars, goAyu)) {
+                goAyu.run();
+            }
             return 0;
         }
         if (!hasAyuForwardMessages(messages)) {
