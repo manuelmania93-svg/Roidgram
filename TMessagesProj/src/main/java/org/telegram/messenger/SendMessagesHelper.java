@@ -2283,10 +2283,18 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
      */
     private boolean offerQueueForOversizeVideo(ArrayList<MessageObject> messages, long peer, MessageObject replyToTopMsg, boolean hideCaption, boolean notify, int scheduleDate, long payStars, Runnable sendAnyway) {
         try {
-            if (messages == null || messages.isEmpty() || scheduleDate != 0 || payStars != 0) {
+            if (messages == null || messages.isEmpty()) {
                 return false;
             }
             long limit = AyuForward.uploadLimitFor(currentAccount);
+            if (scheduleDate != 0) {
+                diagToastOversize(messages, limit, "forward is scheduled (Ghost Mode schedule setting or manual schedule)");
+                return false;
+            }
+            if (payStars != 0) {
+                diagToastOversize(messages, limit, "paid message");
+                return false;
+            }
             long dialog = 0;
             long biggest = 0;
             int count = 0;
