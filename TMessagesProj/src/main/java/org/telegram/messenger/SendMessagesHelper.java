@@ -2293,12 +2293,17 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             for (int i = 0; i < messages.size(); i++) {
                 MessageObject m = messages.get(i);
                 if (m == null || m.messageOwner == null || m.getId() <= 0) {
+                    diagToastOversize(messages, limit, "message id missing");
                     return false;
                 }
                 if (i == 0) {
                     dialog = m.getDialogId();
                 } else if (m.getDialogId() != dialog) {
+                    diagToastOversize(messages, limit, "items from different chats");
                     return false;
+                }
+                if (m.getDocument() != null && m.getDocument().size >= limit && !(m.isVideo() && !m.isGif())) {
+                    diagToastOversize(messages, limit, "large file is not a video, so no compression");
                 }
                 if (m.isVideo() && !m.isGif() && m.getDocument() != null && m.getDocument().size >= limit) {
                     count++;
@@ -2310,6 +2315,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             }
             BaseFragment fragment = LaunchActivity.getLastFragment();
             if (fragment == null || fragment.getParentActivity() == null) {
+                diagToastOversize(messages, limit, "no open screen to show the question on");
                 return false;
             }
             final long sourceDialog = dialog;
@@ -2336,6 +2342,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                     android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Locked transfer queued: " + copy.size() + " items. Use the queue icon in the chat list to watch, pause or resume.", android.widget.Toast.LENGTH_LONG).show();
                 } catch (Throwable e) {
                     FileLog.e(e);
+                    android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Locked transfer could not start: " + e, android.widget.Toast.LENGTH_LONG).show();
                 }
             });
             b.setNeutralButton("Send anyway", (d, w) -> sendAnyway.run());
@@ -2344,7 +2351,27 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             return true;
         } catch (Throwable e) {
             FileLog.e(e);
+            android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Locked transfer question failed: " + e, android.widget.Toast.LENGTH_LONG).show();
             return false;
+        }
+    }
+
+    /** v4.6 diagnostic: tell the user when the over-2 GB question is skipped and the old path runs. */
+    private void diagToastOversize(ArrayList<MessageObject> messages, long limit, String reason) {
+        try {
+            boolean big = false;
+            for (MessageObject m : messages) {
+                if (m != null && m.getDocument() != null && m.getDocument().size >= limit) {
+                    big = true;
+                    break;
+                }
+            }
+            if (big) {
+                final String text = "Over 2 GB file: question skipped (" + reason + "). Sending the old way.";
+                AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, text, android.widget.Toast.LENGTH_LONG).show());
+            }
+        } catch (Throwable e) {
+            FileLog.e(e);
         }
     }
 

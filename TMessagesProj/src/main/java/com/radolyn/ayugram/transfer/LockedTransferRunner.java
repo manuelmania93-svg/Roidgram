@@ -141,15 +141,18 @@ public class LockedTransferRunner {
 
     private static void startInternal(LockedTransferJob job, MessageObject preloadedThreadTop) {
         if (current != null) {
+            android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Queued behind the running transfer. It starts when that one finishes or is paused.", android.widget.Toast.LENGTH_LONG).show();
             return;
         }
         if (!UserConfig.getInstance(job.account).isClientActivated()) {
             job.lastError = "Account " + (job.account + 1) + " is not logged in.";
+            android.widget.Toast.makeText(ApplicationLoader.applicationContext, job.lastError, android.widget.Toast.LENGTH_LONG).show();
             LockedTransferStore.changed();
             changed();
             return;
         }
         if (job.hasPending() == false) {
+            android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Locked transfer: nothing pending in this job.", android.widget.Toast.LENGTH_LONG).show();
             return;
         }
         current = job;
