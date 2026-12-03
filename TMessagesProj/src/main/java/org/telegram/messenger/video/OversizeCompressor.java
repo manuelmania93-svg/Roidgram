@@ -1,5 +1,7 @@
 package org.telegram.messenger.video;
 
+import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.ApplicationLoader;
 import android.media.MediaMetadataRetriever;
 
 import org.telegram.messenger.MediaController;
@@ -91,9 +93,15 @@ public class OversizeCompressor {
                     info.framerate, videoBps, (int) origBr,
                     -1, -1, -1,
                     true, durMs, cb, info);
+            com.radolyn.ayugram.transfer.LockedTransferRunner.setCompressionWatch(out, attempt, videoBps);
             boolean error = new MediaCodecVideoConvertor().convertVideo(p);
             r.converted = true;
             r.outBytes = out.length();
+            com.radolyn.ayugram.transfer.LockedTransferRunner.setStage("Encoder returned (error=" + error + "), output " + (r.outBytes >> 20) + " MB, limit " + (limitBytes >> 20) + " MB");
+            if (!(!error && r.outBytes > 0 && r.outBytes < limitBytes) && attempt == 1) {
+                final String why = "Output " + (r.outBytes >> 20) + " MB is over the limit or failed (error=" + error + "). Retrying once at lower quality.";
+                AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, why, android.widget.Toast.LENGTH_LONG).show());
+            }
             if (!error && r.outBytes > 0 && r.outBytes < limitBytes) {
                 r.file = out;
                 r.ok = true;

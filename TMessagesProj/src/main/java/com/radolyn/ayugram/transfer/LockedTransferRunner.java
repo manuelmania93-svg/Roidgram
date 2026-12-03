@@ -63,12 +63,87 @@ public class LockedTransferRunner {
             status = "Compressing video to fit the upload limit (this can take a while)...";
             progressPhase = "Compressing";
             progressPct = 0;
+            compStart = System.currentTimeMillis();
+            lastProgAt = compStart;
+            startTicker();
         } else {
             progressPhase = "";
             progressPct = -1;
+            watchFile = null;
+            status = "Compression finished. Preparing the upload...";
+            detail = "";
+            waitingUpload = true;
+            compStart = System.currentTimeMillis();
+            startTicker();
         }
         ensureUploadObserver();
         changed();
+    }
+
+    // v4.10 diagnostics: what the compression is doing right now
+    private static volatile String detail = "";
+    private static volatile java.io.File watchFile;
+    private static volatile long compStart;
+    private static volatile long lastProgAt;
+    private static volatile String stage = "";
+    private static volatile boolean tickerOn;
+    private static volatile boolean waitingUpload;
+
+    public static String getDetail() {
+        return detail;
+    }
+
+    public static void setStage(String s) {
+        stage = s == null ? "" : s;
+        changed();
+    }
+
+    public static void setStageStatus(String s) {
+        status = s;
+        changed();
+    }
+
+    public static void setCompressionWatch(java.io.File f, int attempt, long bitrate) {
+        watchFile = f;
+        progressPct = 0;
+        compStart = System.currentTimeMillis();
+        lastProgAt = compStart;
+        stage = "Encode attempt " + attempt + " at " + (bitrate / 1000) + " kbit/s video";
+        changed();
+    }
+
+    private static void startTicker() {
+        AndroidUtilities.runOnUIThread(() -> {
+            if (tickerOn) {
+                return;
+            }
+            tickerOn = true;
+            final Runnable[] r = new Runnable[1];
+            r[0] = () -> {
+                if (!compressing && !waitingUpload) {
+                    tickerOn = false;
+                    return;
+                }
+                long now = System.currentTimeMillis();
+                if (!compressing) {
+                    long w = (now - compStart) / 1000;
+                    detail = "Waiting for the upload to start: " + w + " s" + (w > 30 ? " (nothing sent yet, still in the app's send queue)" : "");
+                    changed();
+                    AndroidUtilities.runOnUIThread(r[0], 1500);
+                    return;
+                }
+                java.io.File f = watchFile;
+                long size = f != null ? f.length() : 0;
+                long el = (now - compStart) / 1000;
+                long idle = (now - lastProgAt) / 1000;
+                detail = stage + "\nRunning " + (el / 60) + ":" + String.format("%02d", el % 60)
+                        + " | output file " + (size >> 20) + " MB | last progress " + idle + " s ago"
+                        + (progressPct >= 99 && idle > 20 ? "\nEncoder reports 100% but has not returned yet (finishing the file)." : "");
+                changed();
+                AndroidUtilities.runOnUIThread(r[0], 1500);
+            };
+            AndroidUtilities.runOnUIThread(r[0], 1500);
+        });
     }
 
     // v4.9 live progress: phase text and 0..100 (or -1 when unknown)
@@ -93,6 +168,7 @@ public class LockedTransferRunner {
             return;
         }
         progressPct = pct;
+        lastProgAt = System.currentTimeMillis();
         long now = System.currentTimeMillis();
         if (now - lastProgressPush >= 500 || pct >= 100) {
             lastProgressPush = now;
@@ -117,6 +193,9 @@ public class LockedTransferRunner {
                         return;
                     }
                     int pct = (int) Math.max(0, Math.min(100, up * 100 / total));
+                    waitingUpload = false;
+                    detail = "";
+                    status = "Uploading the compressed video...";
                     progressPhase = "Uploading " + (up >> 20) + " / " + (total >> 20) + " MB";
                     if (pct != progressPct) {
                         progressPct = pct;
@@ -267,6 +346,8 @@ public class LockedTransferRunner {
 
             @Override
             public void onItemDone(MessageObject m, boolean sent) {
+                waitingUpload = false;
+                detail = "";
                 progressPct = -1;
                 progressPhase = "";
                 job.markDone(m.getId(), sent);

@@ -133,6 +133,10 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
                 pb.setProgress(pct);
                 c.addView(pb, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, AndroidUtilities.dp(8)));
             }
+            String det = LockedTransferRunner.getDetail();
+            if (det != null && !det.isEmpty()) {
+                c.addView(text(det, false, true));
+            }
         } else if (j.lastError != null) {
             c.addView(text(j.lastError, false, true));
         }

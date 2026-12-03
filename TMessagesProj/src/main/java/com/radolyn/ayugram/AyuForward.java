@@ -464,10 +464,15 @@ public class AyuForward {
                         FileLog.e("oversize compress failed: " + cr.reason);
                         updateForwardingState("Video could not be compressed under the limit: " + cr.reason);
                         setFailureReason("Video could not be compressed under 2 GB: " + cr.reason);
+                        final String failText = "Compression failed: " + cr.reason;
+                        org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(org.telegram.messenger.ApplicationLoader.applicationContext, failText, android.widget.Toast.LENGTH_LONG).show());
                         return false;
                     }
                     file = cr.file;
                     compressed = true;
+                    final String okText = "Compressed to " + (file.length() >> 20) + " MB. Starting the upload.";
+                    com.radolyn.ayugram.transfer.LockedTransferRunner.setStageStatus(okText);
+                    org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(org.telegram.messenger.ApplicationLoader.applicationContext, okText, android.widget.Toast.LENGTH_LONG).show());
                 }
             }
             SendMessagesHelper.SendMessageParams params = buildOriginalDocumentParams(
