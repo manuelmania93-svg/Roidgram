@@ -61,9 +61,82 @@ public class LockedTransferRunner {
         compressing = v;
         if (v) {
             status = "Compressing video to fit the upload limit (this can take a while)...";
+            progressPhase = "Compressing";
+            progressPct = 0;
+        } else {
+            progressPhase = "";
+            progressPct = -1;
         }
+        ensureUploadObserver();
         changed();
     }
+
+    // v4.9 live progress: phase text and 0..100 (or -1 when unknown)
+    private static volatile String progressPhase = "";
+    private static volatile int progressPct = -1;
+    private static volatile long lastProgressPush;
+    private static boolean observerAdded;
+
+    public static String getProgressPhase() {
+        return progressPhase;
+    }
+
+    public static int getProgressPct() {
+        return progressPct;
+    }
+
+    /** Called from the compressor with 0..1. Throttled to about 2 updates per second. */
+    public static void setCompressionProgress(float fraction) {
+        int pct = Math.max(0, Math.min(100, Math.round(fraction * 100f)));
+        progressPhase = "Compressing";
+        if (pct == progressPct) {
+            return;
+        }
+        progressPct = pct;
+        long now = System.currentTimeMillis();
+        if (now - lastProgressPush >= 500 || pct >= 100) {
+            lastProgressPush = now;
+            changed();
+        }
+    }
+
+    private static void ensureUploadObserver() {
+        AndroidUtilities.runOnUIThread(() -> {
+            if (observerAdded) {
+                return;
+            }
+            observerAdded = true;
+            final org.telegram.messenger.NotificationCenter.NotificationCenterDelegate d = (id, account, args) -> {
+                if (id != org.telegram.messenger.NotificationCenter.fileUploadProgressChanged || current == null || compressing) {
+                    return;
+                }
+                try {
+                    long up = (Long) args[1];
+                    long total = (Long) args[2];
+                    if (total < 5L * 1024 * 1024) {
+                        return;
+                    }
+                    int pct = (int) Math.max(0, Math.min(100, up * 100 / total));
+                    progressPhase = "Uploading " + (up >> 20) + " / " + (total >> 20) + " MB";
+                    if (pct != progressPct) {
+                        progressPct = pct;
+                        long now = System.currentTimeMillis();
+                        if (now - lastProgressPush >= 700 || pct >= 100) {
+                            lastProgressPush = now;
+                            changed();
+                        }
+                    }
+                } catch (Throwable ignore) {
+                }
+            };
+            uploadDelegate = d;
+            for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                org.telegram.messenger.NotificationCenter.getInstance(a).addObserver(d, org.telegram.messenger.NotificationCenter.fileUploadProgressChanged);
+            }
+        });
+    }
+
+    private static org.telegram.messenger.NotificationCenter.NotificationCenterDelegate uploadDelegate;
 
     public static boolean isRunning() {
         return current != null;
@@ -140,6 +213,7 @@ public class LockedTransferRunner {
     }
 
     private static void startInternal(LockedTransferJob job, MessageObject preloadedThreadTop) {
+        ensureUploadObserver();
         if (current != null) {
             android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Queued behind the running transfer. It starts when that one finishes or is paused.", android.widget.Toast.LENGTH_LONG).show();
             return;
@@ -193,6 +267,8 @@ public class LockedTransferRunner {
 
             @Override
             public void onItemDone(MessageObject m, boolean sent) {
+                progressPct = -1;
+                progressPhase = "";
                 job.markDone(m.getId(), sent);
                 if (sent) {
                     failStreak = 0;

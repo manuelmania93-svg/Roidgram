@@ -124,6 +124,15 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
                 + (j.threadId != 0 ? "  |  into a topic" : ""), false, false));
         if (running) {
             c.addView(text(LockedTransferRunner.getStatus(), false, true));
+            int pct = LockedTransferRunner.getProgressPct();
+            String phase = LockedTransferRunner.getProgressPhase();
+            if (pct >= 0 && phase != null && !phase.isEmpty()) {
+                c.addView(text(phase + "  " + pct + "%", false, false));
+                android.widget.ProgressBar pb = new android.widget.ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal);
+                pb.setMax(100);
+                pb.setProgress(pct);
+                c.addView(pb, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, AndroidUtilities.dp(8)));
+            }
         } else if (j.lastError != null) {
             c.addView(text(j.lastError, false, true));
         }

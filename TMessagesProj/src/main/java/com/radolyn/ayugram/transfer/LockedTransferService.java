@@ -37,7 +37,12 @@ public class LockedTransferService extends Service {
             int total = job.ids.size();
             int sent = job.count(LockedTransferJob.SENT);
             b.setContentText(sent + " / " + total + "  " + LockedTransferRunner.getStatus());
-            b.setProgress(total, sent, false);
+            if (LockedTransferRunner.getProgressPct() >= 0) {
+                b.setContentText(LockedTransferRunner.getProgressPhase() + " " + LockedTransferRunner.getProgressPct() + "%  (" + sent + " / " + total + ")");
+                b.setProgress(100, LockedTransferRunner.getProgressPct(), false);
+            } else {
+                b.setProgress(total, sent, false);
+            }
         } else {
             b.setContentText(LockedTransferRunner.getStatus());
         }
