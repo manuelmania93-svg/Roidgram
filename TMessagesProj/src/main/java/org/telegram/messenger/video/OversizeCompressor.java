@@ -82,7 +82,7 @@ public class OversizeCompressor {
             info.originalDuration = durMs;
             MediaController.VideoConvertorListener cb = new MediaController.VideoConvertorListener() {
                 @Override public boolean checkConversionCanceled() { return false; }
-                @Override public void didWriteData(long availableSize, float progress) { com.radolyn.ayugram.transfer.LockedTransferRunner.setCompressionProgress(progress); }
+                @Override public void didWriteData(long availableSize, float progress) { com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("Muxer flush " + (availableSize >> 20) + " MB"); }
             };
             // swap result dims like MediaController does for rotated sources
             int rw = info.resultWidth, rh = info.resultHeight;
@@ -94,6 +94,7 @@ public class OversizeCompressor {
                     -1, -1, -1,
                     true, durMs, cb, info);
             com.radolyn.ayugram.transfer.LockedTransferRunner.setCompressionWatch(out, attempt, videoBps);
+            com.radolyn.ayugram.transfer.LockedTransferRunner.resetFrameStats(durMs);
             boolean error = new MediaCodecVideoConvertor().convertVideo(p);
             r.converted = true;
             r.outBytes = out.length();

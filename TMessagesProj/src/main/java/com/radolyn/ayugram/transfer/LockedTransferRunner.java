@@ -89,6 +89,46 @@ public class LockedTransferRunner {
     private static volatile boolean tickerOn;
     private static volatile boolean waitingUpload;
 
+    private static volatile long totalUs, decPts, encPts, decFrames, encFrames, encBytes, lastDecAt, lastEncAt;
+    private static volatile String lastEvent = "";
+
+    public static void noteDecoded(long ptsUs, boolean rendered) {
+        decPts = Math.max(decPts, ptsUs);
+        decFrames++;
+        lastDecAt = System.currentTimeMillis();
+    }
+
+    public static void noteEncoded(long ptsUs, long bytes) {
+        encPts = Math.max(encPts, ptsUs);
+        encFrames++;
+        encBytes += bytes;
+        lastEncAt = System.currentTimeMillis();
+        if (totalUs > 0) {
+            int pct = (int) Math.max(0, Math.min(100, encPts * 100 / totalUs));
+            if (pct != progressPct) {
+                progressPct = pct;
+                progressPhase = "Compressing";
+                lastProgAt = lastEncAt;
+            }
+        }
+    }
+
+    public static void noteEvent(String e) {
+        lastEvent = e;
+    }
+
+    private static String mmss(long us) {
+        long s = us / 1000000L;
+        return (s / 60) + ":" + String.format("%02d", s % 60);
+    }
+
+    public static void resetFrameStats(long durationMs) {
+        totalUs = durationMs * 1000L;
+        decPts = encPts = decFrames = encFrames = encBytes = 0;
+        lastDecAt = lastEncAt = System.currentTimeMillis();
+        lastEvent = "";
+    }
+
     public static String getDetail() {
         return detail;
     }
@@ -137,8 +177,10 @@ public class LockedTransferRunner {
                 long el = (now - compStart) / 1000;
                 long idle = (now - lastProgAt) / 1000;
                 detail = stage + "\nRunning " + (el / 60) + ":" + String.format("%02d", el % 60)
-                        + " | output file " + (size >> 20) + " MB | last progress " + idle + " s ago"
-                        + (progressPct >= 99 && idle > 20 ? "\nEncoder reports 100% but has not returned yet (finishing the file)." : "");
+                        + " | output file " + (size >> 20) + " MB (" + (encBytes >> 20) + " MB encoded)"
+                        + "\nDecoded " + mmss(decPts) + " of " + mmss(totalUs) + " (" + decFrames + " frames, last " + ((now - lastDecAt) / 1000) + " s ago)"
+                        + "\nEncoded " + mmss(encPts) + " (" + encFrames + " frames, last " + ((now - lastEncAt) / 1000) + " s ago)"
+                        + (lastEvent.isEmpty() ? "" : "\n" + lastEvent);
                 changed();
                 AndroidUtilities.runOnUIThread(r[0], 1500);
             };

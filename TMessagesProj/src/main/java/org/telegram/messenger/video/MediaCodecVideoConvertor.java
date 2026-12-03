@@ -711,6 +711,7 @@ public class MediaCodecVideoConvertor {
                                                     firstEncode = false;
                                                 }
                                                 long availableSize = muxer.writeSampleData(videoTrackIndex, encodedData, info, true);
+                                                com.radolyn.ayugram.transfer.LockedTransferRunner.noteEncoded(info.presentationTimeUs, info.size);
                                                 if (availableSize != 0) {
                                                     if (callback != null) {
                                                         if (info.presentationTimeUs - startTime > currentPts) {
@@ -819,6 +820,7 @@ public class MediaCodecVideoConvertor {
                                                     info.presentationTimeUs += additionalPresentationTime;
                                                 }
                                                 decoder.releaseOutputBuffer(decoderStatus, doRender);
+                                                com.radolyn.ayugram.transfer.LockedTransferRunner.noteDecoded(info.presentationTimeUs, doRender);
                                             }
                                             if (doRender) {
                                                 lastFramePts = info.presentationTimeUs;
@@ -844,6 +846,7 @@ public class MediaCodecVideoConvertor {
                                                     FileLog.d("decoder stream end");
                                                 }
                                                 encoder.signalEndOfInputStream();
+                                                com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("Decoder finished, waiting for the encoder to drain");
                                             }
                                         }
                                     }
