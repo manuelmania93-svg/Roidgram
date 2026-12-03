@@ -246,6 +246,7 @@ add_library(${NATIVE_LIB} SHARED
         lottie.cpp
         TgNetWrapper.cpp
         ffmpeg_jni.cc
+        ffmpeg_video_decoder.cc
         fast-edge.cpp
         genann.c
         secureid_ocr.cpp

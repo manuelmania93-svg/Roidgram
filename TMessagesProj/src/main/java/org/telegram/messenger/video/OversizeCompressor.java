@@ -19,6 +19,9 @@ public class OversizeCompressor {
     public static final double MARGIN = 0.07;
     public static final int AUDIO_BPS = 128_000;
 
+    /** Test hook: skip the MediaCodec decode path and use the ffmpeg fallback directly. */
+    public static volatile boolean forceFfmpegDecode = false;
+
     public static class Result {
         public boolean converted;
         public boolean ok;
@@ -80,38 +83,79 @@ public class OversizeCompressor {
         }
         double target = limitBytes * (1.0 - MARGIN);
         int videoBps = (int) Math.max(150_000, target * 8.0 / (durMs / 1000.0) - AUDIO_BPS);
-        for (int attempt = 1; attempt <= 2; attempt++) {
+        boolean useFfmpeg = forceFfmpegDecode;
+        for (int attempt = 1; attempt <= 3; attempt++) {
             r.attempts = attempt;
             r.lastBitrate = videoBps;
             if (out.exists()) out.delete();
-            VideoEditedInfo info = new VideoEditedInfo();
-            info.originalPath = src;
-            info.originalWidth = (int) w;
-            info.originalHeight = (int) h;
-            info.resultWidth = tw;
-            info.resultHeight = th;
-            info.rotationValue = (int) rot;
-            info.framerate = tfps;
-            info.bitrate = videoBps;
-            info.originalBitrate = (int) origBr;
-            info.originalDuration = durMs;
-            MediaController.VideoConvertorListener cb = new MediaController.VideoConvertorListener() {
-                @Override public boolean checkConversionCanceled() { return false; }
-                @Override public void didWriteData(long availableSize, float progress) { com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("Muxer flush " + (availableSize >> 20) + " MB"); }
-            };
-            // swap result dims like MediaController does for rotated sources
-            int rw = info.resultWidth, rh = info.resultHeight;
-            if (rot == 90 || rot == 270) { int t = rw; rw = rh; rh = t; }
-            MediaCodecVideoConvertor.ConvertVideoParams p = MediaCodecVideoConvertor.ConvertVideoParams.of(
-                    src, out, 0, (int) rot, false,
-                    (int) w, (int) h, rw, rh,
-                    info.framerate, videoBps, (int) origBr,
-                    -1, -1, -1,
-                    true, durMs, cb, info);
-            p.forceCbr = true;
             com.radolyn.ayugram.transfer.LockedTransferRunner.setCompressionWatch(out, attempt, videoBps);
             com.radolyn.ayugram.transfer.LockedTransferRunner.resetFrameStats(durMs);
-            boolean error = new MediaCodecVideoConvertor().convertVideo(p);
+            boolean error;
+            if (useFfmpeg) {
+                // Built-in ffmpeg decode path for sources the platform decoder stalls on.
+                // tw/th are the stored-orientation target dims; the muxer gets the rotation hint.
+                com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("Decoding with built-in ffmpeg");
+                MediaController.VideoConvertorListener cb = new MediaController.VideoConvertorListener() {
+                    @Override public boolean checkConversionCanceled() { return false; }
+                    @Override public void didWriteData(long availableSize, float progress) {}
+                };
+                try {
+                    FfmpegFallbackConvertor.convert(src, out, tw, th, tfps, (int) rot, videoBps, AUDIO_BPS, durMs * 1000L, cb);
+                    error = false;
+                } catch (Throwable t) {
+                    error = true;
+                    r.reason = "ffmpeg path: " + t;
+                }
+            } else {
+                // MediaCodec path with a decode-rate watchdog: the encoder watchdog cannot help when
+                // the loop starves upstream waiting for decoder frames (observed: 25 frames in 64 s
+                // on a Red Magic 4K60 HEVC source). Under ~2 decoded fps after a 30 s grace the
+                // attempt is canceled and the ffmpeg decode path takes over.
+                final boolean[] stalled = {false};
+                MediaController.VideoConvertorListener cb = new MediaController.VideoConvertorListener() {
+                    @Override public boolean checkConversionCanceled() {
+                        long elapsed = System.currentTimeMillis() - com.radolyn.ayugram.transfer.LockedTransferRunner.getStatsStartedAt();
+                        if (elapsed > 30_000 && com.radolyn.ayugram.transfer.LockedTransferRunner.getDecodedFrames() < (elapsed / 1000) * 2) {
+                            stalled[0] = true;
+                            return true;
+                        }
+                        return false;
+                    }
+                    @Override public void didWriteData(long availableSize, float progress) { com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("Muxer flush " + (availableSize >> 20) + " MB"); }
+                };
+                VideoEditedInfo info = new VideoEditedInfo();
+                info.originalPath = src;
+                info.originalWidth = (int) w;
+                info.originalHeight = (int) h;
+                info.resultWidth = tw;
+                info.resultHeight = th;
+                info.rotationValue = (int) rot;
+                info.framerate = tfps;
+                info.bitrate = videoBps;
+                info.originalBitrate = (int) origBr;
+                info.originalDuration = durMs;
+                // swap result dims like MediaController does for rotated sources
+                int rw = info.resultWidth, rh = info.resultHeight;
+                if (rot == 90 || rot == 270) { int t = rw; rw = rh; rh = t; }
+                MediaCodecVideoConvertor.ConvertVideoParams p = MediaCodecVideoConvertor.ConvertVideoParams.of(
+                        src, out, 0, (int) rot, false,
+                        (int) w, (int) h, rw, rh,
+                        info.framerate, videoBps, (int) origBr,
+                        -1, -1, -1,
+                        true, durMs, cb, info);
+                p.forceCbr = true;
+                try {
+                    error = new MediaCodecVideoConvertor().convertVideo(p);
+                } catch (Throwable t) {
+                    error = true;
+                }
+                if (stalled[0]) {
+                    com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("Decoder stalled, built-in ffmpeg takes over");
+                    useFfmpeg = true;
+                    attempt--;
+                    continue;
+                }
+            }
             r.converted = true;
             r.outBytes = out.length();
             com.radolyn.ayugram.transfer.LockedTransferRunner.setStage("Encoder returned (error=" + error + "), output " + (r.outBytes >> 20) + " MB, limit " + (limitBytes >> 20) + " MB");
@@ -126,7 +170,7 @@ public class OversizeCompressor {
             }
             videoBps = (int) (videoBps * 0.85);
         }
-        r.reason = "output " + r.outBytes + " not under limit " + limitBytes;
+        r.reason = r.reason != null ? r.reason : "output " + r.outBytes + " not under limit " + limitBytes;
         return r;
     }
 }

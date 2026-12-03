@@ -90,6 +90,10 @@ public class LockedTransferRunner {
     private static volatile boolean waitingUpload;
 
     private static volatile long totalUs, decPts, encPts, decFrames, encFrames, encBytes, lastDecAt, lastEncAt;
+    private static volatile long statsStartedAt;
+
+    public static long getDecodedFrames() { return decFrames; }
+    public static long getStatsStartedAt() { return statsStartedAt; }
     private static volatile String lastEvent = "";
 
     public static void noteDecoded(long ptsUs, boolean rendered) {
@@ -123,6 +127,7 @@ public class LockedTransferRunner {
     }
 
     public static void resetFrameStats(long durationMs) {
+        statsStartedAt = System.currentTimeMillis();
         totalUs = durationMs * 1000L;
         decPts = encPts = decFrames = encFrames = encBytes = 0;
         lastDecAt = lastEncAt = System.currentTimeMillis();
