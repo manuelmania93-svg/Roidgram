@@ -63,6 +63,21 @@ public class OversizeCompressor {
             r.reason = "no duration";
             return r;
         }
+        // Telegram's own send flow scales every video (long edge 480..3840 by quality, HD default 1280)
+        // and caps framerate. Encoding source-resolution 4K60 - above all in the software fallback -
+        // runs at about a frame per second, and the oversized params are the likely hang trigger on
+        // hardware encoders. Use Telegram's HD defaults: 1280 long edge, 30 fps.
+        int tw = (int) w, th = (int) h;
+        if (Math.max(tw, th) > 1280) {
+            float sc = 1280f / Math.max(tw, th);
+            tw = Math.round(tw * sc / 2) * 2;
+            th = Math.round(th * sc / 2) * 2;
+        }
+        int tfps = (int) Math.min(fps > 0 ? fps : 30, 30);
+        if (tw != (int) w || th != (int) h || tfps != (int) fps) {
+            com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent(
+                    "Scaling " + w + "x" + h + "@" + fps + " -> " + tw + "x" + th + "@" + tfps);
+        }
         double target = limitBytes * (1.0 - MARGIN);
         int videoBps = (int) Math.max(150_000, target * 8.0 / (durMs / 1000.0) - AUDIO_BPS);
         for (int attempt = 1; attempt <= 2; attempt++) {
@@ -73,10 +88,10 @@ public class OversizeCompressor {
             info.originalPath = src;
             info.originalWidth = (int) w;
             info.originalHeight = (int) h;
-            info.resultWidth = (int) w;
-            info.resultHeight = (int) h;
+            info.resultWidth = tw;
+            info.resultHeight = th;
             info.rotationValue = (int) rot;
-            info.framerate = fps > 0 ? (int) fps : 30;
+            info.framerate = tfps;
             info.bitrate = videoBps;
             info.originalBitrate = (int) origBr;
             info.originalDuration = durMs;

@@ -29,6 +29,38 @@ public class OversizeCompressorTest {
         assertTrue(r.ok);
     }
 
+    /** Telegram scales sends down; a 1080p60 source must come out at 1280 long edge, never source size. */
+    @Test
+    public void downscalesLikeTelegram() throws Exception {
+        Context c = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        File dir = c.getExternalFilesDir(null);
+        String src = new File(dir, "sample2.mp4").getAbsolutePath();
+        long cap = Long.parseLong(InstrumentationRegistry.getArguments().getString("cap", "20000000"));
+        File out = new File(dir, "oversize-out-downscale.mp4");
+        long t = System.currentTimeMillis();
+        OversizeCompressor.Result r = OversizeCompressor.compress(src, out, cap);
+        int ow = 0, oh = 0;
+        if (r.ok) {
+            android.media.MediaMetadataRetriever m = new android.media.MediaMetadataRetriever();
+            try {
+                m.setDataSource(out.getAbsolutePath());
+                ow = Integer.parseInt(m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
+                oh = Integer.parseInt(m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
+            } finally {
+                m.release();
+            }
+        }
+        try (FileWriter w = new FileWriter(new File(dir, "oversize-report-downscale.txt"))) {
+            w.write("cap=" + cap + " source=" + r.sourceBytes + " out=" + r.outBytes + " ok=" + r.ok
+                    + " converted=" + r.converted + " attempts=" + r.attempts + " bitrate=" + r.lastBitrate
+                    + " ms=" + (System.currentTimeMillis() - t) + " outWidth=" + ow + " outHeight=" + oh
+                    + " reason=" + r.reason + "\n");
+        }
+        assertTrue("conversion must succeed", r.ok);
+        assertTrue("long edge must be capped at 1280 like Telegram, was " + ow + "x" + oh,
+                Math.max(ow, oh) <= 1280 && ow > 0);
+    }
+
     /** The default encoder is excluded, as after a zero-frame hang: another encoder must finish the job. */
     @Test
     public void fallsBackToAnotherEncoder() throws Exception {
