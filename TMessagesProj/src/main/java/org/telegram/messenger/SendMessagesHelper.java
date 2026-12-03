@@ -2310,15 +2310,17 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                     diagToastOversize(messages, limit, "items from different chats");
                     return false;
                 }
-                if (m.getDocument() != null && m.getDocument().size >= limit && !(m.isVideo() && !m.isGif())) {
-                    diagToastOversize(messages, limit, "large file is not a video, so no compression");
+                boolean vidLike = isVideoLikeBig(m);
+                if (m.getDocument() != null && m.getDocument().size >= limit && !vidLike) {
+                    diagToastOversize(messages, limit, "large file is not a video, so no compression (isVideo=" + m.isVideo() + ", mime=" + m.getDocument().mime_type + ")");
                 }
-                if (m.isVideo() && !m.isGif() && m.getDocument() != null && m.getDocument().size >= limit) {
+                if (vidLike && m.getDocument() != null && m.getDocument().size >= limit) {
                     count++;
                     biggest = Math.max(biggest, m.getDocument().size);
                 }
             }
             if (count == 0) {
+                diagToastOversize(messages, limit, "no video found in the selection (count=0)");
                 return false;
             }
             BaseFragment fragment = LaunchActivity.getLastFragment();
@@ -2355,13 +2357,45 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             });
             b.setNeutralButton("Send anyway", (d, w) -> sendAnyway.run());
             b.setNegativeButton("Cancel", null);
-            AndroidUtilities.runOnUIThread(() -> fragment.showDialog(b.create()));
+            AndroidUtilities.runOnUIThread(() -> {
+                try {
+                    AlertDialog dlg = b.create();
+                    android.widget.Toast.makeText(ApplicationLoader.applicationContext, "v4.8: showing the 2 GB question", android.widget.Toast.LENGTH_SHORT).show();
+                    fragment.showDialog(dlg);
+                    if (fragment.getVisibleDialog() != dlg && !dlg.isShowing()) {
+                        dlg.show();
+                    }
+                } catch (Throwable e) {
+                    FileLog.e(e);
+                    android.widget.Toast.makeText(ApplicationLoader.applicationContext, "2 GB question could not be shown: " + e, android.widget.Toast.LENGTH_LONG).show();
+                    sendAnyway.run();
+                }
+            });
             return true;
         } catch (Throwable e) {
             FileLog.e(e);
             android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Locked transfer question failed: " + e, android.widget.Toast.LENGTH_LONG).show();
             return false;
         }
+    }
+
+    private static boolean isVideoLikeBig(MessageObject m) {
+        if (m == null || m.getDocument() == null || m.isGif()) {
+            return false;
+        }
+        if (m.isVideo()) {
+            return true;
+        }
+        TLRPC.Document d = m.getDocument();
+        if (d.mime_type != null && d.mime_type.startsWith("video/")) {
+            return true;
+        }
+        for (int i = 0; i < d.attributes.size(); i++) {
+            if (d.attributes.get(i) instanceof TLRPC.TL_documentAttributeVideo) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** v4.6 diagnostic: for a file over 2 GB say which forward route was picked and why. */
