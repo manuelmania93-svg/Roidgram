@@ -48,8 +48,7 @@ public class OversizeCompressorTest {
                 w.write("excluded=" + defaultName + " cap=" + cap + " source=" + r.sourceBytes + " out=" + r.outBytes
                         + " ok=" + r.ok + " converted=" + r.converted + " attempts=" + r.attempts
                         + " bitrate=" + r.lastBitrate + " ms=" + (System.currentTimeMillis() - t)
-                        + " reason=" + r.reason + "
-");
+                        + " reason=" + r.reason + "\n");
             }
             assertTrue("conversion with excluded default encoder must still succeed", r.ok);
         } finally {
