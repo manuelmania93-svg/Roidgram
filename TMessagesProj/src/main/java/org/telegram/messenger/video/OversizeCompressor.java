@@ -93,6 +93,7 @@ public class OversizeCompressor {
                     info.framerate, videoBps, (int) origBr,
                     -1, -1, -1,
                     true, durMs, cb, info);
+            p.forceCbr = true;
             com.radolyn.ayugram.transfer.LockedTransferRunner.setCompressionWatch(out, attempt, videoBps);
             com.radolyn.ayugram.transfer.LockedTransferRunner.resetFrameStats(durMs);
             boolean error = new MediaCodecVideoConvertor().convertVideo(p);

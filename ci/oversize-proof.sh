@@ -11,5 +11,7 @@ adb push /tmp/sample.mp4 $D/sample.mp4
 adb shell am instrument -w -r -e class org.telegram.messenger.video.OversizeCompressorTest -e cap 20000000 ${PKG}.test/androidx.test.runner.AndroidJUnitRunner | tee $EV/instrument.log
 adb pull $D/oversize-report.txt $EV/report.txt
 adb pull $D/oversize-out.mp4 $EV/oversize-out.mp4
+adb pull $D/oversize-report-fallback.txt $EV/report-fallback.txt
+adb pull $D/oversize-out-fallback.mp4 $EV/oversize-out-fallback.mp4
 adb logcat -d > $EV/logcat.txt
 exit 0

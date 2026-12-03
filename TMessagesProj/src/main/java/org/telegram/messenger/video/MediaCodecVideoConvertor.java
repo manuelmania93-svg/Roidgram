@@ -5,6 +5,7 @@ import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
+import android.media.MediaCodecList;
 import android.media.MediaMuxer;
 import android.os.Build;
 import android.util.Log;
@@ -38,6 +39,19 @@ public class MediaCodecVideoConvertor {
     private long endPresentationTime;
 
     private MediaController.VideoConvertorListener callback;
+
+    /** Thrown when the encoder accepted frames but produced no output for 25 s (hardware encoder hang). */
+    public static class EncoderStuckException extends RuntimeException {
+        final String encoderName;
+        EncoderStuckException(String name) {
+            super("encoder produced no output: " + name);
+            encoderName = name;
+        }
+    }
+
+    /** Encoders that already hung on this device; createEncoderForMimeType avoids them. */
+    public static final java.util.Set<String> excludedAvcEncoders =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
 
     private final static int PROCESSOR_TYPE_OTHER = 0;
     private final static int PROCESSOR_TYPE_QCOM = 1;
@@ -111,6 +125,10 @@ public class MediaCodecVideoConvertor {
         outputMimeType = isWebm ? "video/x-vnd.on2.vp9" : shouldUseHevc ? "video/hevc" : "video/avc";
 
         boolean canBeBrokenEncoder = false;
+        boolean encoderWasStuck = false;
+        long encoderStartedAt = 0;
+        boolean encoderProduced = false;
+        int decodedFrames = 0;
         MediaCodec encoder = null;
         MediaCodec decoder = null;
         InputSurface inputSurface = null;
@@ -464,8 +482,8 @@ public class MediaCodecVideoConvertor {
                             MediaFormat outputFormat = MediaFormat.createVideoFormat(outputMimeType, w, h);
                             outputFormat.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
                             outputFormat.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
-                            if (isAvatar) {
-                                // prevent case when result video max 2MB
+                            if (isAvatar || convertVideoParams.forceCbr) {
+                                // prevent case when result video max 2MB; locked transfers need a predictable size
                                 outputFormat.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
                             }
                             outputFormat.setInteger("max-bitrate", bitrate);
@@ -503,6 +521,7 @@ public class MediaCodecVideoConvertor {
                             inputSurface = new InputSurface(encoder.createInputSurface());
                             inputSurface.makeCurrent();
                             encoder.start();
+                            encoderStartedAt = System.currentTimeMillis();
 
                             if (hdrInfo == null && hasHDR) {
                                 hdrInfo = new StoryEntry.HDRInfo();
@@ -681,6 +700,10 @@ public class MediaCodecVideoConvertor {
                                     int encoderStatus = encoder.dequeueOutputBuffer(info, increaseTimeout ? MEDIACODEC_TIMEOUT_INCREASED : MEDIACODEC_TIMEOUT_DEFAULT);
                                     if (encoderStatus == MediaCodec.INFO_TRY_AGAIN_LATER) {
                                         encoderOutputAvailable = false;
+                                        if (!encoderProduced && decodedFrames > 0 && encoderStartedAt > 0 &&
+                                                System.currentTimeMillis() - encoderStartedAt > 25000) {
+                                            throw new EncoderStuckException(selectedEncoderName);
+                                        }
                                     } else if (encoderStatus == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) {
                                     } else if (encoderStatus == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                                         MediaFormat newFormat = encoder.getOutputFormat();
@@ -700,6 +723,7 @@ public class MediaCodecVideoConvertor {
                                         if (encodedData == null) {
                                             throw new RuntimeException("encoderOutputBuffer " + encoderStatus + " was null");
                                         }
+                                        if (info.size > 0) encoderProduced = true;
                                         if (info.size > 1) {
                                             if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
                                                 if (prependHeaderSize != 0 && (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) {
@@ -820,6 +844,7 @@ public class MediaCodecVideoConvertor {
                                                     info.presentationTimeUs += additionalPresentationTime;
                                                 }
                                                 decoder.releaseOutputBuffer(decoderStatus, doRender);
+                                                if (doRender) decodedFrames++;
                                                 com.radolyn.ayugram.transfer.LockedTransferRunner.noteDecoded(info.presentationTimeUs, doRender);
                                             }
                                             if (doRender) {
@@ -898,6 +923,15 @@ public class MediaCodecVideoConvertor {
             }
         } catch (Throwable e) {
             error = true;
+            if (e instanceof EncoderStuckException) {
+                encoderWasStuck = true;
+                String stuckName = ((EncoderStuckException) e).encoderName;
+                if (stuckName != null) {
+                    excludedAvcEncoders.add(stuckName);
+                }
+                com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent(
+                        "Encoder " + stuckName + " produced no frames in 25 s - switching to another encoder");
+            }
             FileLog.e("bitrate: " + bitrate + " framerate: " + framerate + " size: " + resultHeight + "x" + resultWidth);
             FileLog.e(e);
         } finally {
@@ -946,7 +980,7 @@ public class MediaCodecVideoConvertor {
             return convertVideoInternal(convertVideoParams, true, triesCount + 1);
         }
 
-        if (error && canBeBrokenEncoder && triesCount < 3) {
+        if (error && (canBeBrokenEncoder || encoderWasStuck) && triesCount < 3) {
             return convertVideoInternal(convertVideoParams, increaseTimeout, triesCount + 1);
         }
 
@@ -994,7 +1028,12 @@ public class MediaCodecVideoConvertor {
             if (outputMimeType.equals("video/hevc")) {
                 outputMimeType = "video/avc";
             }
-            encoder = MediaCodec.createEncoderByType(outputMimeType);
+            if (outputMimeType.equals("video/avc") && !excludedAvcEncoders.isEmpty()) {
+                encoder = createAlternativeAvcEncoder();
+            }
+            if (encoder == null) {
+                encoder = MediaCodec.createEncoderByType(outputMimeType);
+            }
         }
 //        if (encoder != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && "c2.qti.avc.encoder".equals(encoder.getName())) {
 //            FileLog.d("searching another encoder to replace c2.qti.avc.encoder");
@@ -1023,6 +1062,37 @@ public class MediaCodecVideoConvertor {
             encoder = MediaCodec.createEncoderByType(outputMimeType);
         }
         return encoder;
+    }
+
+    /** Another H.264 encoder than the excluded ones: other hardware first, platform software last. */
+    private MediaCodec createAlternativeAvcEncoder() {
+        try {
+            MediaCodecInfo sw = null;
+            for (MediaCodecInfo ci : new MediaCodecList(MediaCodecList.ALL_CODECS).getCodecInfos()) {
+                if (ci == null || !ci.isEncoder()) continue;
+                String n = ci.getName();
+                if (n == null || excludedAvcEncoders.contains(n)) continue;
+                boolean avc = false;
+                for (String t : ci.getSupportedTypes()) {
+                    if (t != null && t.equalsIgnoreCase("video/avc")) { avc = true; break; }
+                }
+                if (!avc) continue;
+                boolean software = n.startsWith("OMX.google.") || n.startsWith("c2.android.");
+                if (!software) {
+                    FileLog.d("encoder fallback: trying " + n);
+                    return MediaCodec.createByCodecName(n);
+                } else if (sw == null) {
+                    sw = ci;
+                }
+            }
+            if (sw != null) {
+                FileLog.d("encoder fallback: software " + sw.getName());
+                return MediaCodec.createByCodecName(sw.getName());
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+        return null;
     }
 
     public static void cutOfNalData(String outputMimeType, ByteBuffer encodedData, MediaCodec.BufferInfo info) {
@@ -1579,6 +1649,7 @@ public class MediaCodecVideoConvertor {
         boolean isDark;
         long wallpaperPeerId;
         boolean isSticker;
+        boolean forceCbr;
         CollageLayout collage;
         ArrayList<VideoEditedInfo.Part> collageParts;
 

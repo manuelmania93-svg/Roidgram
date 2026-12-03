@@ -28,4 +28,32 @@ public class OversizeCompressorTest {
         }
         assertTrue(r.ok);
     }
+
+    /** The default encoder is excluded, as after a zero-frame hang: another encoder must finish the job. */
+    @Test
+    public void fallsBackToAnotherEncoder() throws Exception {
+        Context c = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        android.media.MediaCodec def = android.media.MediaCodec.createEncoderByType("video/avc");
+        String defaultName = def.getName();
+        def.release();
+        MediaCodecVideoConvertor.excludedAvcEncoders.add(defaultName);
+        try {
+            File dir = c.getExternalFilesDir(null);
+            String src = new File(dir, "sample.mp4").getAbsolutePath();
+            long cap = Long.parseLong(InstrumentationRegistry.getArguments().getString("cap", "20000000"));
+            File out = new File(dir, "oversize-out-fallback.mp4");
+            long t = System.currentTimeMillis();
+            OversizeCompressor.Result r = OversizeCompressor.compress(src, out, cap);
+            try (FileWriter w = new FileWriter(new File(dir, "oversize-report-fallback.txt"))) {
+                w.write("excluded=" + defaultName + " cap=" + cap + " source=" + r.sourceBytes + " out=" + r.outBytes
+                        + " ok=" + r.ok + " converted=" + r.converted + " attempts=" + r.attempts
+                        + " bitrate=" + r.lastBitrate + " ms=" + (System.currentTimeMillis() - t)
+                        + " reason=" + r.reason + "
+");
+            }
+            assertTrue("conversion with excluded default encoder must still succeed", r.ok);
+        } finally {
+            MediaCodecVideoConvertor.excludedAvcEncoders.remove(defaultName);
+        }
+    }
 }
