@@ -450,6 +450,55 @@ public class AyuForward {
             if (compressOversize && messageObject.isVideo() && !messageObject.isGif()) {
                 long limit = uploadLimitFor(currentAccount);
                 if (file.length() >= limit) {
+                    // Fast path first: lossless split into parts under the limit (stream copy,
+                    // keyframe cuts, minutes instead of an hours-long re-encode). Conversion
+                    // below remains the fallback when the file cannot be split.
+                    updateForwardingState("Splitting the video into parts under the limit (no conversion)...");
+                    com.radolyn.ayugram.transfer.LockedTransferRunner.setVideoCompressionActive(true);
+                    org.telegram.messenger.video.LosslessVideoSplitter.SplitResult sr;
+                    try {
+                        sr = org.telegram.messenger.video.LosslessVideoSplitter.split(
+                                file.getAbsolutePath(),
+                                org.telegram.messenger.ApplicationLoader.applicationContext.getCacheDir(),
+                                limit);
+                    } finally {
+                        com.radolyn.ayugram.transfer.LockedTransferRunner.setVideoCompressionActive(false);
+                    }
+                    if (sr.ok && sr.parts.size() > 1) {
+                        tempCopies.addAll(sr.parts);
+                        int n = sr.parts.size();
+                        for (int i = 0; i < n; i++) {
+                            File part = sr.parts.get(i);
+                            String base = hideCaption ? null : sourceText;
+                            String cap = base == null ? null : base + " (Part " + (i + 1) + "/" + n + ")";
+                            updateForwardingState("Uploading part " + (i + 1) + "/" + n + " (lossless split)...");
+                            SendMessagesHelper.SendMessageParams partParams = buildOriginalDocumentParams(
+                                    messageObject,
+                                    document,
+                                    part,
+                                    cap,
+                                    null,
+                                    targetDialogId,
+                                    notify,
+                                    scheduleDate,
+                                    null,
+                                    i == n - 1 && groupState.finalItem,
+                                    hasMediaSpoilers,
+                                    invertMedia
+                            );
+                            if (partParams != null && partParams.document != null) {
+                                partParams.document.mime_type = "video/mp4";
+                            }
+                            if (!dispatchParamsSync(partParams, part.getAbsolutePath(), targetDialogId,
+                                    i == 0 ? payStars : 0, true, true)) {
+                                setFailureReason("Part " + (i + 1) + "/" + n + " failed to send.");
+                                return false;
+                            }
+                        }
+                        com.radolyn.ayugram.transfer.LockedTransferRunner.setStageStatus(
+                                "Split losslessly into " + n + " parts under the limit (no conversion).");
+                        return true;
+                    }
                     updateForwardingState("Compressing video to fit the upload limit...");
                     File outFile = new File(org.telegram.messenger.ApplicationLoader.applicationContext.getCacheDir(), "lt_compress_" + messageObject.getId() + "_" + System.currentTimeMillis() + ".mp4");
                     tempCopies.add(outFile);

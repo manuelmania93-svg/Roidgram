@@ -16,5 +16,6 @@ adb pull $D/oversize-report-fallback.txt $EV/report-fallback.txt
 adb pull $D/oversize-out-fallback.mp4 $EV/oversize-out-fallback.mp4
 adb pull $D/oversize-report-downscale.txt $EV/report-downscale.txt
 adb pull $D/oversize-report-ffmpeg.txt $EV/report-ffmpeg.txt
+adb pull $D/oversize-report-split.txt $EV/report-split.txt
 adb logcat -d > $EV/logcat.txt
 exit 0

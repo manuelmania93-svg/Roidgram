@@ -61,6 +61,44 @@ public class OversizeCompressorTest {
                 Math.max(ow, oh) <= 1280 && ow > 0);
     }
 
+    /** Lossless split: an oversized file becomes standalone parts under the cap without re-encoding. */
+    @Test
+    public void splitsLosslesslyUnderCap() throws Exception {
+        Context c = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        File dir = c.getExternalFilesDir(null);
+        String src = new File(dir, "sample2.mp4").getAbsolutePath();
+        long cap = 30_000_000L;
+        long t = System.currentTimeMillis();
+        org.telegram.messenger.video.LosslessVideoSplitter.SplitResult sr =
+                org.telegram.messenger.video.LosslessVideoSplitter.split(src, dir, cap);
+        long totalDurMs = 0;
+        int oversized = 0;
+        if (sr.ok) {
+            for (File part : sr.parts) {
+                if (part.length() >= cap) oversized++;
+                android.media.MediaMetadataRetriever m = new android.media.MediaMetadataRetriever();
+                try {
+                    m.setDataSource(part.getAbsolutePath());
+                    String d = m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION);
+                    if (d != null) totalDurMs += Long.parseLong(d);
+                } finally {
+                    m.release();
+                }
+            }
+        }
+        try (FileWriter w = new FileWriter(new File(dir, "oversize-report-split.txt"))) {
+            w.write("cap=" + cap + " ok=" + sr.ok + " parts=" + sr.parts.size()
+                    + " oversized=" + oversized + " totalDurMs=" + totalDurMs
+                    + " ms=" + (System.currentTimeMillis() - t) + " reason=" + sr.reason + "\n");
+        }
+        assertTrue("split must succeed: " + sr.reason, sr.ok);
+        assertTrue("need at least 2 parts, got " + sr.parts.size(), sr.parts.size() >= 2);
+        assertTrue("every part must be under the cap", oversized == 0);
+        assertTrue("parts must cover the ~20 s source, got " + totalDurMs + " ms",
+                totalDurMs > 16_000 && totalDurMs < 26_000);
+        for (File part : sr.parts) part.delete();
+    }
+
     /** The built-in ffmpeg decode path must convert on its own (used when the platform decoder stalls). */
     @Test
     public void fallsBackToFfmpegDecode() throws Exception {
