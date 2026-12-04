@@ -2,7 +2,6 @@ package org.telegram.messenger.video;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
-import android.media.MediaMetadataRetriever;
 
 import org.telegram.messenger.MediaController;
 import org.telegram.messenger.VideoEditedInfo;
@@ -44,23 +43,31 @@ public class OversizeCompressor {
             return r;
         }
         long w = 0, h = 0, durMs = 0, rot = 0, origBr = 0, fps = 0;
-        MediaMetadataRetriever m = new MediaMetadataRetriever();
+        // Probe with MediaExtractor (fast header read). MediaMetadataRetriever was observed
+        // sitting tens of seconds on a multi-GB 4K source before the first frame existed.
+        com.radolyn.ayugram.transfer.LockedTransferRunner.setStage("Reading video info...");
+        android.media.MediaExtractor probe = new android.media.MediaExtractor();
         try {
-            m.setDataSource(src);
-            w = Long.parseLong(m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
-            h = Long.parseLong(m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
-            durMs = Long.parseLong(m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
-            String rs = m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
-            rot = rs == null ? 0 : Long.parseLong(rs);
-            String bs = m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE);
-            origBr = bs == null ? 0 : Long.parseLong(bs);
-            String fs = m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE);
-            fps = fs == null ? 0 : (long) Float.parseFloat(fs);
+            probe.setDataSource(src);
+            for (int i = 0; i < probe.getTrackCount(); i++) {
+                android.media.MediaFormat mf = probe.getTrackFormat(i);
+                String mime = mf.getString(android.media.MediaFormat.KEY_MIME);
+                if (mime == null || !mime.startsWith("video/")) {
+                    continue;
+                }
+                if (mf.containsKey(android.media.MediaFormat.KEY_WIDTH)) w = mf.getInteger(android.media.MediaFormat.KEY_WIDTH);
+                if (mf.containsKey(android.media.MediaFormat.KEY_HEIGHT)) h = mf.getInteger(android.media.MediaFormat.KEY_HEIGHT);
+                if (mf.containsKey(android.media.MediaFormat.KEY_DURATION)) durMs = mf.getLong(android.media.MediaFormat.KEY_DURATION) / 1000L;
+                if (mf.containsKey(android.media.MediaFormat.KEY_ROTATION)) rot = mf.getInteger(android.media.MediaFormat.KEY_ROTATION);
+                if (mf.containsKey(android.media.MediaFormat.KEY_BIT_RATE)) origBr = mf.getInteger(android.media.MediaFormat.KEY_BIT_RATE);
+                if (mf.containsKey(android.media.MediaFormat.KEY_FRAME_RATE)) fps = mf.getInteger(android.media.MediaFormat.KEY_FRAME_RATE);
+                break;
+            }
         } catch (Throwable t) {
             r.reason = "probe failed: " + t;
             return r;
         } finally {
-            try { m.release(); } catch (Throwable ignore) {}
+            probe.release();
         }
         if (durMs <= 0) {
             r.reason = "no duration";
@@ -114,14 +121,15 @@ public class OversizeCompressor {
             } else {
                 // MediaCodec path with a decode-rate watchdog: the encoder watchdog cannot help when
                 // the loop starves upstream waiting for decoder frames (observed: 25 frames in 64 s
-                // on a Red Magic 4K60 HEVC source). Under ~2 decoded fps after a 30 s grace the
-                // attempt is canceled and the ffmpeg decode path takes over.
+                // on a Red Magic 4K60 HEVC source). Under ~2 decoded fps after a 12 s grace the
+                // attempt is canceled and the ffmpeg decode path takes over. A healthy hardware
+                // decoder produces frames within 2-3 s, so 12 s wastes no real progress.
                 com.radolyn.ayugram.transfer.LockedTransferRunner.setChosenPath("MediaCodec hardware decode + encode");
                 final boolean[] stalled = {false};
                 MediaController.VideoConvertorListener cb = new MediaController.VideoConvertorListener() {
                     @Override public boolean checkConversionCanceled() {
                         long elapsed = System.currentTimeMillis() - com.radolyn.ayugram.transfer.LockedTransferRunner.getStatsStartedAt();
-                        if (elapsed > 30_000 && com.radolyn.ayugram.transfer.LockedTransferRunner.getDecodedFrames() < (elapsed / 1000) * 2) {
+                        if (elapsed > 12_000 && com.radolyn.ayugram.transfer.LockedTransferRunner.getDecodedFrames() < (elapsed / 1000) * 2) {
                             stalled[0] = true;
                             return true;
                         }

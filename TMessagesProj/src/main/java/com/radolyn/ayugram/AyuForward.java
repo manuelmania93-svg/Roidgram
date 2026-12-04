@@ -106,6 +106,8 @@ public class AyuForward {
     private volatile ItemListener itemListener;
     private volatile boolean compressOversize;
     private final java.util.concurrent.CopyOnWriteArrayList<File> tempCopies = new java.util.concurrent.CopyOnWriteArrayList<>();
+    /** Split parts of an unfinished item: kept across runs so a resume can reuse them. */
+    private final java.util.HashSet<String> keepForResume = new java.util.HashSet<>();
 
     /** Queue jobs set this: videos at or over the upload limit are compressed into one MP4 first. */
     public void setCompressOversize(boolean v) {
@@ -115,6 +117,9 @@ public class AyuForward {
     /** Deletes only compressed copies this forwarder created in the app cache. */
     public void deleteTempCopies() {
         for (File f : tempCopies) {
+            if (keepForResume.contains(f.getAbsolutePath())) {
+                continue;
+            }
             try {
                 f.delete();
             } catch (Throwable e) {
@@ -453,7 +458,34 @@ public class AyuForward {
                     // Fast path first: lossless split into parts under the limit (stream copy,
                     // keyframe cuts, minutes instead of an hours-long re-encode). Conversion
                     // below remains the fallback when the file cannot be split.
-                    updateForwardingState("Splitting the video into parts under the limit (no conversion)...");
+                    com.radolyn.ayugram.transfer.LockedTransferRunner.resetDisplay();
+                    int msgId = messageObject.getId();
+                    com.radolyn.ayugram.transfer.LockedTransferJob rj = com.radolyn.ayugram.transfer.LockedTransferRunner.getCurrent();
+                    java.util.ArrayList<File> resumedParts = null;
+                    if (rj != null && rj.splitMsgId == msgId && rj.splitParts > 1
+                            && rj.splitStates != null && rj.splitStates.length() == rj.splitParts) {
+                        java.io.File cacheDir = org.telegram.messenger.ApplicationLoader.applicationContext.getCacheDir();
+                        String partBase = file.getName().replaceFirst("(\\.[^.]*)?$", "");
+                        java.util.ArrayList<File> cand = new java.util.ArrayList<>();
+                        boolean allPresent = true;
+                        for (int p = 0; p < rj.splitParts; p++) {
+                            java.io.File pf = new java.io.File(cacheDir, partBase + "_part" + (p + 1) + "of" + rj.splitParts + ".mp4");
+                            if (!pf.exists() || pf.length() == 0) {
+                                allPresent = false;
+                                break;
+                            }
+                            cand.add(pf);
+                        }
+                        if (allPresent) {
+                            resumedParts = cand;
+                        } else {
+                            rj.clearSplit();
+                            com.radolyn.ayugram.transfer.LockedTransferStore.changed();
+                        }
+                    }
+                    updateForwardingState(resumedParts != null
+                            ? "Reusing the existing split, continuing the upload..."
+                            : "Splitting the video into parts under the limit (no conversion)...");
                     try {
                         int vw = 0, vh = 0, vd = 0;
                         // duration is double in this TL schema; cast once below.
@@ -470,25 +502,45 @@ public class AyuForward {
                                 (vw > 0 ? vw + "x" + vh + " " : "") + codec + " · "
                                 + (file.length() >> 20) + " MB · " + (vd / 60) + ":" + String.format("%02d", vd % 60));
                     } catch (Throwable ignore) {}
-                    com.radolyn.ayugram.transfer.LockedTransferRunner.setChosenPath("lossless split (no re-encode)");
-                    com.radolyn.ayugram.transfer.LockedTransferRunner.setVideoCompressionActive(true);
                     org.telegram.messenger.video.LosslessVideoSplitter.SplitResult sr;
-                    try {
-                        sr = org.telegram.messenger.video.LosslessVideoSplitter.split(
-                                file.getAbsolutePath(),
-                                org.telegram.messenger.ApplicationLoader.applicationContext.getCacheDir(),
-                                limit);
-                    } finally {
-                        com.radolyn.ayugram.transfer.LockedTransferRunner.setVideoCompressionActive(false);
+                    if (resumedParts != null) {
+                        sr = new org.telegram.messenger.video.LosslessVideoSplitter.SplitResult();
+                        sr.ok = true;
+                        sr.parts = resumedParts;
+                        com.radolyn.ayugram.transfer.LockedTransferRunner.setChosenPath("lossless split (resumed - reusing the existing parts)");
+                        com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("Split reused - continuing at part " + (rj.firstUnsentPart(msgId) + 1) + "/" + rj.splitParts);
+                    } else {
+                        com.radolyn.ayugram.transfer.LockedTransferRunner.setChosenPath("lossless split (no re-encode)");
+                        com.radolyn.ayugram.transfer.LockedTransferRunner.setVideoCompressionActive(true);
+                        try {
+                            sr = org.telegram.messenger.video.LosslessVideoSplitter.split(
+                                    file.getAbsolutePath(),
+                                    org.telegram.messenger.ApplicationLoader.applicationContext.getCacheDir(),
+                                    limit);
+                        } finally {
+                            com.radolyn.ayugram.transfer.LockedTransferRunner.setVideoCompressionActive(false);
+                        }
                     }
                     if (sr.ok && sr.parts.size() > 1) {
                         tempCopies.addAll(sr.parts);
+                        for (File pf : sr.parts) keepForResume.add(pf.getAbsolutePath());
                         int n = sr.parts.size();
                         long totalBytes = 0;
                         for (File pf : sr.parts) totalBytes += pf.length();
                         com.radolyn.ayugram.transfer.LockedTransferRunner.setPartsTotal(n, totalBytes);
+                        if (resumedParts == null) {
+                            com.radolyn.ayugram.transfer.LockedTransferRunner.noteSplitReady(msgId, n);
+                        }
+                        int failedParts = 0;
                         for (int i = 0; i < n; i++) {
+                            if (stopRequested) {
+                                break;
+                            }
                             File part = sr.parts.get(i);
+                            if (rj != null && rj.isPartSent(msgId, i)) {
+                                com.radolyn.ayugram.transfer.LockedTransferRunner.notePartPreSent(i, part.length());
+                                continue;
+                            }
                             String base = hideCaption ? null : sourceText;
                             String cap = base == null ? null : base + " (Part " + (i + 1) + "/" + n + ")";
                             updateForwardingState("Uploading part " + (i + 1) + "/" + n + " (lossless split)...");
@@ -515,10 +567,18 @@ public class AyuForward {
                                     i == 0 ? payStars : 0, true, true);
                             com.radolyn.ayugram.transfer.LockedTransferRunner.notePartDone(i, partSent, part.length());
                             if (!partSent) {
-                                setFailureReason("Part " + (i + 1) + "/" + n + " failed to send.");
-                                return false;
+                                failedParts++;
+                                com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("Part " + (i + 1) + "/" + n + " failed - continuing with the next part");
                             }
                         }
+                        if (stopRequested) {
+                            return false;
+                        }
+                        if (failedParts > 0) {
+                            setFailureReason(failedParts + " of " + n + " parts failed to send. Tap Retry failed: it continues at the missing parts, sent parts are kept.");
+                            return false;
+                        }
+                        for (File pf : sr.parts) keepForResume.remove(pf.getAbsolutePath());
                         com.radolyn.ayugram.transfer.LockedTransferRunner.setStageStatus(
                                 "Split losslessly into " + n + " parts under the limit (no conversion).");
                         return true;
@@ -527,6 +587,7 @@ public class AyuForward {
                     File outFile = new File(org.telegram.messenger.ApplicationLoader.applicationContext.getCacheDir(), "lt_compress_" + messageObject.getId() + "_" + System.currentTimeMillis() + ".mp4");
                     tempCopies.add(outFile);
                     com.radolyn.ayugram.transfer.LockedTransferRunner.setVideoCompressionActive(true);
+                    com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("Split did not finish (" + (sr.reason == null ? "unknown" : sr.reason) + ") - converting the whole video");
                     org.telegram.messenger.video.OversizeCompressor.Result cr;
                     try {
                         cr = org.telegram.messenger.video.OversizeCompressor.compress(file.getAbsolutePath(), outFile, limit);

@@ -165,6 +165,9 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
                     j.lastError = null;
                     LockedTransferStore.changed();
                     rebuild();
+                    if (!LockedTransferRunner.isRunning()) {
+                        LockedTransferRunner.start(j, null);
+                    }
                 }));
             }
             if (u > 0) {

@@ -97,6 +97,9 @@ public class LockedTransferStore {
                 for (int k = 0; k < st.length() && k < j.states.length; k++) {
                     j.states[k] = st.charAt(k);
                 }
+                j.splitMsgId = o.optInt("splitMsg", 0);
+                j.splitParts = o.optInt("splitParts", 0);
+                j.splitStates = o.optString("splitStates", "");
                 if (j.settleInflight() > 0) {
                     settled = true;
                 }
@@ -131,6 +134,11 @@ public class LockedTransferStore {
                 }
                 o.put("ids", new JSONArray(j.ids));
                 o.put("states", new String(j.states));
+                if (j.splitMsgId != 0) {
+                    o.put("splitMsg", j.splitMsgId);
+                    o.put("splitParts", j.splitParts);
+                    o.put("splitStates", j.splitStates);
+                }
                 arr.put(o);
             }
             File tmp = new File(file().getPath() + ".tmp");

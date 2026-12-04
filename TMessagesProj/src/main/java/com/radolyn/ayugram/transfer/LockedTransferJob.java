@@ -25,6 +25,11 @@ public class LockedTransferJob {
     public String title = "";
     public long createdAt;
     public String lastError;
+    // Part-level resume for one split item: which message, how many parts, per-part state
+    // (P pending, S sent, F failed). Survives app restarts; the split files stay in the cache.
+    public int splitMsgId;
+    public int splitParts;
+    public String splitStates = "";
     public final ArrayList<Integer> ids = new ArrayList<>();
     public char[] states = new char[0];
 
@@ -81,6 +86,46 @@ public class LockedTransferJob {
         if (i >= 0 && states[i] == INFLIGHT) {
             states[i] = sent ? SENT : FAILED;
         }
+    }
+
+    public void noteSplitReady(int messageId, int parts) {
+        splitMsgId = messageId;
+        splitParts = parts;
+        char[] c = new char[parts];
+        java.util.Arrays.fill(c, PENDING);
+        splitStates = new String(c);
+    }
+
+    public void notePartState(int messageId, int index, boolean sent) {
+        if (splitMsgId != messageId || index < 0 || index >= splitParts || splitStates.length() != splitParts) {
+            return;
+        }
+        char[] c = splitStates.toCharArray();
+        c[index] = sent ? SENT : FAILED;
+        splitStates = new String(c);
+    }
+
+    public boolean isPartSent(int messageId, int index) {
+        return splitMsgId == messageId && index >= 0 && index < splitParts
+                && splitStates.length() == splitParts && splitStates.charAt(index) == SENT;
+    }
+
+    public int firstUnsentPart(int messageId) {
+        if (splitMsgId != messageId || splitStates.length() != splitParts) {
+            return 0;
+        }
+        for (int i = 0; i < splitParts; i++) {
+            if (splitStates.charAt(i) != SENT) {
+                return i;
+            }
+        }
+        return splitParts;
+    }
+
+    public void clearSplit() {
+        splitMsgId = 0;
+        splitParts = 0;
+        splitStates = "";
     }
 
     /** Anything still in flight when a run stops or the app restarts becomes uncertain. */

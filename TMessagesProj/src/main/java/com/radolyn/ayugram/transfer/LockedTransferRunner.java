@@ -65,6 +65,7 @@ public class LockedTransferRunner {
             progressPct = 0;
             compStart = System.currentTimeMillis();
             lastProgAt = compStart;
+            lastDecAt = lastEncAt = compStart;
             startTicker();
         } else {
             progressPhase = "";
@@ -98,6 +99,8 @@ public class LockedTransferRunner {
     private static volatile boolean splitMode;
     private static volatile long splitWritten;
     private static volatile String uploadLabel = "";
+    /** Item the running forward is working on; used to persist per-part send states. */
+    private static volatile int activeItemId;
 
     /** Which part is uploading right now, e.g. "part 3/49" - shown in the Uploading line. */
     public static void setUploadLabel(String s) {
@@ -149,7 +152,29 @@ public class LockedTransferRunner {
         ps[i] = sent ? 2 : 3;
         if (sent) partsSentBytes += partBytes;
         partUploadPct = 0;
+        LockedTransferJob j = current;
+        if (j != null && activeItemId != 0) {
+            j.notePartState(activeItemId, i, sent);
+            LockedTransferStore.changed();
+        }
         changed();
+    }
+
+    /** Split finished and the upload starts: persist the session so a restart can reuse the parts. */
+    public static void noteSplitReady(int messageId, int parts) {
+        LockedTransferJob j = current;
+        if (j != null) {
+            j.noteSplitReady(messageId, parts);
+            LockedTransferStore.changed();
+        }
+    }
+
+    /** Marks an already-sent part on a resumed split upload (display totals only, nothing re-sends). */
+    public static void notePartPreSent(int i, long partBytes) {
+        int[] ps = partStates;
+        if (ps == null || i < 0 || i >= ps.length) return;
+        ps[i] = 2;
+        partsSentBytes += partBytes;
     }
 
     /** Compact ranges: "1-3 sent | 4 uploading 82% | 5-49 waiting", plus sent count. */
@@ -184,6 +209,9 @@ public class LockedTransferRunner {
             progressPhase = "Splitting losslessly";
             progressPct = 0;
             lastDecAt = lastEncAt = System.currentTimeMillis();
+        } else {
+            lastEvent = "";
+            status = "";
         }
         changed();
     }
@@ -221,6 +249,13 @@ public class LockedTransferRunner {
         lastEvent = e;
     }
 
+    private static String lastAgo(long frames, long at, long now) {
+        if (frames == 0 || at <= 0) {
+            return "none yet";
+        }
+        return "last " + (Math.max(0, now - at) / 1000) + " s ago";
+    }
+
     private static String mmss(long us) {
         long s = us / 1000000L;
         return (s / 60) + ":" + String.format("%02d", s % 60);
@@ -256,15 +291,28 @@ public class LockedTransferRunner {
         changed();
     }
 
+    /** Fresh display state for a new oversize item: drops leftover lines from the previous file. */
+    public static void resetDisplay() {
+        chosenPath = "";
+        sourceInfo = "";
+        stageHistory = "";
+        stage = "";
+        stageStartedAt = 0;
+        lastEvent = "";
+        partStates = null;
+        partUploadPct = 0;
+        uploadLabel = "";
+        upSpeedBps = 0;
+        lastUpBytes = -1;
+        changed();
+    }
+
     public static void setCompressionWatch(java.io.File f, int attempt, long bitrate) {
         watchFile = f;
         progressPct = 0;
         uploadLabel = "";
         partStates = null;
         partUploadPct = 0;
-        chosenPath = "";
-        sourceInfo = "";
-        stageHistory = "";
         stageStartedAt = 0;
         upSpeedBps = 0;
         lastUpBytes = -1;
@@ -321,8 +369,8 @@ public class LockedTransferRunner {
                 }
                 detail = header + stage + "\nRunning " + (el / 60) + ":" + String.format("%02d", el % 60)
                         + " | output file " + (size >> 20) + " MB (" + (encBytes >> 20) + " MB encoded)"
-                        + "\nDecoded " + mmss(decPts) + " of " + mmss(totalUs) + " (" + decFrames + " frames, last " + ((now - lastDecAt) / 1000) + " s ago)"
-                        + "\nEncoded " + mmss(encPts) + " (" + encFrames + " frames, last " + ((now - lastEncAt) / 1000) + " s ago)"
+                        + "\nDecoded " + mmss(decPts) + " of " + mmss(totalUs) + " (" + decFrames + " frames, " + lastAgo(decFrames, lastDecAt, now) + ")"
+                        + "\nEncoded " + mmss(encPts) + " (" + encFrames + " frames, " + lastAgo(encFrames, lastEncAt, now) + ")"
                         + (lastEvent.isEmpty() ? "" : "\n" + lastEvent);
                 changed();
                 AndroidUtilities.runOnUIThread(r[0], 1500);
@@ -537,6 +585,7 @@ public class LockedTransferRunner {
         forward.setItemListener(new AyuForward.ItemListener() {
             @Override
             public void onItemStart(MessageObject m) {
+                activeItemId = m.getId();
                 job.markInflight(m.getId());
                 LockedTransferStore.changed();
                 changed();
@@ -544,6 +593,10 @@ public class LockedTransferRunner {
 
             @Override
             public void onItemDone(MessageObject m, boolean sent) {
+                activeItemId = 0;
+                if (sent && job.splitMsgId == m.getId()) {
+                    job.clearSplit();
+                }
                 waitingUpload = false;
                 detail = "";
                 progressPct = -1;

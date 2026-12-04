@@ -79,11 +79,16 @@ public class LosslessVideoSplitter {
             // sync-sample index of the video track
             probe.selectTrack(vTrack);
             ArrayList<Long> syncs = new ArrayList<>();
+            int scanned = 0;
             while (true) {
                 long t = probe.getSampleTime();
                 if (t < 0) break;
                 if ((probe.getSampleFlags() & MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
                     syncs.add(t);
+                }
+                if ((++scanned & 0x3FF) == 0) {
+                    com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent(
+                            "Indexing keyframes: " + (t / 1000000) + " s of " + (durationUs / 1000000) + " s");
                 }
                 if (!probe.advance()) break;
             }
@@ -171,7 +176,7 @@ public class LosslessVideoSplitter {
             started = true;
 
             ex.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
-            java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocateDirect(4 * 1024 * 1024);
+            java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocateDirect(16 * 1024 * 1024);
             boolean vDone = false, aDone = aTrack < 0;
             while (!vDone || !aDone) {
                 int track = ex.getSampleTrackIndex();
