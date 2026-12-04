@@ -456,10 +456,11 @@ public class AyuForward {
                     updateForwardingState("Splitting the video into parts under the limit (no conversion)...");
                     try {
                         int vw = 0, vh = 0, vd = 0;
+                        // duration is double in this TL schema; cast once below.
                         if (document != null) {
                             for (org.telegram.tgnet.TLRPC.DocumentAttribute a : document.attributes) {
                                 if (a instanceof org.telegram.tgnet.TLRPC.TL_documentAttributeVideo) {
-                                    vw = a.w; vh = a.h; vd = a.duration;
+                                    vw = a.w; vh = a.h; vd = (int) a.duration;
                                 }
                             }
                         }
