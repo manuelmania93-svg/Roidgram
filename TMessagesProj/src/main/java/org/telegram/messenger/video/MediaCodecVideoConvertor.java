@@ -548,6 +548,8 @@ public class MediaCodecVideoConvertor {
                                 );
                             }
                             decoder = getDecoderByFormat(videoFormat);
+                            lastDecoderName = decoder.getName();
+                            com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("Decoder in use: " + lastDecoderName);
                             decoder.configure(videoFormat, outputSurface.getSurface(), null, 0);
                             decoder.start();
 
@@ -1585,7 +1587,21 @@ public class MediaCodecVideoConvertor {
     }
 
     @NonNull
+    /** Diagnostic (locked-transfer test builds): force a specific decoder by name, and
+     * remember the decoder actually used, so the Locked transfers log shows it. */
+    public static volatile String forcedDecoderName = null;
+    public static volatile String lastDecoderName = null;
+
     private MediaCodec getDecoderByFormat(MediaFormat format) {
+        if (forcedDecoderName != null) {
+            try {
+                MediaCodec forced = MediaCodec.createByCodecName(forcedDecoderName);
+                lastDecoderName = forcedDecoderName;
+                return forced;
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        }
         if (format == null) {
             throw new RuntimeException("getDecoderByFormat: format is null");
         }

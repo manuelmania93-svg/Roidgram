@@ -43,6 +43,7 @@ public class OversizeCompressor {
             return r;
         }
         long w = 0, h = 0, durMs = 0, rot = 0, origBr = 0, fps = 0;
+        String vidMime = null;
         // Probe with MediaExtractor (fast header read). MediaMetadataRetriever was observed
         // sitting tens of seconds on a multi-GB 4K source before the first frame existed.
         com.radolyn.ayugram.transfer.LockedTransferRunner.setStage("Reading video info...");
@@ -55,6 +56,7 @@ public class OversizeCompressor {
                 if (mime == null || !mime.startsWith("video/")) {
                     continue;
                 }
+                vidMime = mime;
                 if (mf.containsKey(android.media.MediaFormat.KEY_WIDTH)) w = mf.getInteger(android.media.MediaFormat.KEY_WIDTH);
                 if (mf.containsKey(android.media.MediaFormat.KEY_HEIGHT)) h = mf.getInteger(android.media.MediaFormat.KEY_HEIGHT);
                 if (mf.containsKey(android.media.MediaFormat.KEY_DURATION)) durMs = mf.getLong(android.media.MediaFormat.KEY_DURATION) / 1000L;
@@ -72,6 +74,34 @@ public class OversizeCompressor {
         if (durMs <= 0) {
             r.reason = "no duration";
             return r;
+        }
+        // Diagnostic: list every decoder for this mime (name + hardware?) in the
+        // Locked transfers log, and prepare the explicit-vendor fallback chain.
+        final java.util.ArrayList<String> forcedCandidates = new java.util.ArrayList<>();
+        try {
+            android.media.MediaCodecList mcl = new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS);
+            StringBuilder diag = new StringBuilder("Decoders for " + vidMime + ":");
+            java.util.ArrayList<String> others = new java.util.ArrayList<>();
+            for (android.media.MediaCodecInfo ci : mcl.getCodecInfos()) {
+                if (ci.isEncoder()) continue;
+                boolean supports = false;
+                for (String t : ci.getSupportedTypes()) {
+                    if (vidMime != null && t.equalsIgnoreCase(vidMime)) { supports = true; break; }
+                }
+                if (!supports) continue;
+                boolean hw = android.os.Build.VERSION.SDK_INT >= 29 && ci.isHardwareAccelerated();
+                diag.append(" [").append(ci.getName()).append(hw ? " hw" : " sw").append("]");
+                String n = ci.getName().toLowerCase(java.util.Locale.US);
+                if (n.contains("qti") || n.contains("qcom")) {
+                    forcedCandidates.add(ci.getName());
+                } else {
+                    others.add(ci.getName());
+                }
+            }
+            forcedCandidates.addAll(others);
+            com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent(diag.toString());
+        } catch (Throwable t) {
+            com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("decoder inventory failed: " + t);
         }
         com.radolyn.ayugram.transfer.LockedTransferRunner.setSourceInfo(
                 w + "x" + h + (fps > 0 ? "@" + fps : "") + " · " + (r.sourceBytes >> 20) + " MB · "
@@ -95,6 +125,9 @@ public class OversizeCompressor {
         double target = limitBytes * (1.0 - MARGIN);
         int videoBps = (int) Math.max(150_000, target * 8.0 / (durMs / 1000.0) - AUDIO_BPS);
         boolean useFfmpeg = forceFfmpegDecode;
+        int forcedIdx = -1; // -1 = system default decoder; >= 0 = forcedCandidates[forcedIdx]
+        MediaCodecVideoConvertor.forcedDecoderName = null;
+        final int[] milestones = {5, 15, 30};
         for (int attempt = 1; attempt <= 3; attempt++) {
             r.attempts = attempt;
             r.lastBitrate = videoBps;
@@ -126,9 +159,18 @@ public class OversizeCompressor {
                 // decoder produces frames within 2-3 s, so 12 s wastes no real progress.
                 com.radolyn.ayugram.transfer.LockedTransferRunner.setChosenPath("MediaCodec hardware decode + encode");
                 final boolean[] stalled = {false};
+                final boolean[] milestoneHit = new boolean[milestones.length];
                 MediaController.VideoConvertorListener cb = new MediaController.VideoConvertorListener() {
                     @Override public boolean checkConversionCanceled() {
                         long elapsed = System.currentTimeMillis() - com.radolyn.ayugram.transfer.LockedTransferRunner.getStatsStartedAt();
+                        for (int mi = 0; mi < milestones.length; mi++) {
+                            if (!milestoneHit[mi] && elapsed >= milestones[mi] * 1000L) {
+                                milestoneHit[mi] = true;
+                                long df = com.radolyn.ayugram.transfer.LockedTransferRunner.getDecodedFrames();
+                                com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("decode " + (df * 1000L / Math.max(1, elapsed))
+                                        + " fps after " + milestones[mi] + " s (decoder " + MediaCodecVideoConvertor.lastDecoderName + ")");
+                            }
+                        }
                         if (elapsed > 12_000 && com.radolyn.ayugram.transfer.LockedTransferRunner.getDecodedFrames() < (elapsed / 1000) * 2) {
                             stalled[0] = true;
                             return true;
@@ -164,8 +206,29 @@ public class OversizeCompressor {
                     error = true;
                 }
                 if (stalled[0]) {
-                    com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("Decoder stalled, built-in ffmpeg takes over");
-                    useFfmpeg = true;
+                    if (forcedIdx + 1 < forcedCandidates.size()) {
+                        forcedIdx++;
+                        MediaCodecVideoConvertor.forcedDecoderName = forcedCandidates.get(forcedIdx);
+                        com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("Decoder stalled, trying " + MediaCodecVideoConvertor.forcedDecoderName);
+                    } else {
+                        MediaCodecVideoConvertor.forcedDecoderName = null;
+                        com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("Decoder stalled, built-in ffmpeg takes over");
+                        useFfmpeg = true;
+                    }
+                    attempt--;
+                    continue;
+                }
+                if (error && forcedIdx >= 0) {
+                    // Forced decoder could not run this stream at all: advance the chain.
+                    if (forcedIdx + 1 < forcedCandidates.size()) {
+                        forcedIdx++;
+                        MediaCodecVideoConvertor.forcedDecoderName = forcedCandidates.get(forcedIdx);
+                        com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("Decoder failed on this stream, trying " + MediaCodecVideoConvertor.forcedDecoderName);
+                    } else {
+                        MediaCodecVideoConvertor.forcedDecoderName = null;
+                        useFfmpeg = true;
+                        com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("Decoder failed on this stream, built-in ffmpeg takes over");
+                    }
                     attempt--;
                     continue;
                 }
