@@ -97,6 +97,12 @@ public class LockedTransferRunner {
     private static volatile String lastEvent = "";
     private static volatile boolean splitMode;
     private static volatile long splitWritten;
+    private static volatile String uploadLabel = "";
+
+    /** Which part is uploading right now, e.g. "part 3/49" - shown in the Uploading line. */
+    public static void setUploadLabel(String s) {
+        uploadLabel = s == null ? "" : s;
+    }
 
     /** Split mode: the ticker shows split progress instead of the decoder/encoder lines. */
     public static void setSplitMode(boolean on) {
@@ -174,6 +180,7 @@ public class LockedTransferRunner {
     public static void setCompressionWatch(java.io.File f, int attempt, long bitrate) {
         watchFile = f;
         progressPct = 0;
+        uploadLabel = "";
         compStart = System.currentTimeMillis();
         lastProgAt = compStart;
         lastDecAt = lastEncAt = compStart;
@@ -275,7 +282,7 @@ public class LockedTransferRunner {
                     waitingUpload = false;
                     detail = "";
                     status = "Uploading the compressed video...";
-                    progressPhase = "Uploading " + (up >> 20) + " / " + (total >> 20) + " MB";
+                    progressPhase = "Uploading " + (uploadLabel.isEmpty() ? "" : uploadLabel + " ") + (up >> 20) + " / " + (total >> 20) + " MB";
                     if (pct != progressPct) {
                         progressPct = pct;
                         long now = System.currentTimeMillis();

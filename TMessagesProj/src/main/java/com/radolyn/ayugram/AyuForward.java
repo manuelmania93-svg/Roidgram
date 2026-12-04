@@ -472,6 +472,7 @@ public class AyuForward {
                             String base = hideCaption ? null : sourceText;
                             String cap = base == null ? null : base + " (Part " + (i + 1) + "/" + n + ")";
                             updateForwardingState("Uploading part " + (i + 1) + "/" + n + " (lossless split)...");
+                            com.radolyn.ayugram.transfer.LockedTransferRunner.setUploadLabel("part " + (i + 1) + "/" + n + ",");
                             SendMessagesHelper.SendMessageParams partParams = buildOriginalDocumentParams(
                                     messageObject,
                                     document,
