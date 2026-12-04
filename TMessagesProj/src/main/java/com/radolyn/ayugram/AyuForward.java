@@ -527,6 +527,8 @@ public class AyuForward {
                         }
                     }
                     if (sr.ok && sr.parts.size() > 1) {
+                        boolean captionTooLong = !hideCaption && !TextUtils.isEmpty(sourceText)
+                                && sourceText.length() + 12 > maxCaptionLength();
                         tempCopies.addAll(sr.parts);
                         for (File pf : sr.parts) keepForResume.add(pf.getAbsolutePath());
                         int n = sr.parts.size();
@@ -547,7 +549,12 @@ public class AyuForward {
                                 continue;
                             }
                             String base = hideCaption ? null : sourceText;
-                            String cap = base == null ? null : base + " (Part " + (i + 1) + "/" + n + ")";
+                            String suffix = " (Part " + (i + 1) + "/" + n + ")";
+                            // Over-long captions are rejected by the server (caption limit
+                            // 1024/2048), which used to doom EVERY part. Long captions ride
+                            // as a separate text message after the last part instead.
+                            String cap = base == null ? null
+                                    : (captionTooLong ? suffix.trim() : base + suffix);
                             updateForwardingState("Uploading part " + (i + 1) + "/" + n + " (lossless split)...");
                             com.radolyn.ayugram.transfer.LockedTransferRunner.setUploadLabel("part " + (i + 1) + "/" + n + ",");
                             com.radolyn.ayugram.transfer.LockedTransferRunner.notePartUploading(i, 0);
@@ -586,6 +593,10 @@ public class AyuForward {
                         for (File pf : sr.parts) keepForResume.remove(pf.getAbsolutePath());
                         com.radolyn.ayugram.transfer.LockedTransferRunner.setStageStatus(
                                 "Split losslessly into " + n + " parts under the limit (no conversion).");
+                        if (captionTooLong) {
+                            updateForwardingState("Sending the full caption as a text message...");
+                            sendTextSync(messageObject, sourceText, targetDialogId, notify, scheduleDate, payStars);
+                        }
                         return true;
                     }
                     updateForwardingState("Compressing video to fit the upload limit...");
@@ -614,12 +625,14 @@ public class AyuForward {
                     org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(org.telegram.messenger.ApplicationLoader.applicationContext, okText, android.widget.Toast.LENGTH_LONG).show());
                 }
             }
+            boolean captionTooLong = !hideCaption && !TextUtils.isEmpty(sourceText)
+                    && sourceText.length() > maxCaptionLength();
             SendMessagesHelper.SendMessageParams params = buildOriginalDocumentParams(
                     messageObject,
                     document,
                     file,
-                    hideCaption ? null : sourceText,
-                    hideCaption ? null : copyEntitiesOrNull(messageObject),
+                    hideCaption || captionTooLong ? null : sourceText,
+                    hideCaption || captionTooLong ? null : copyEntitiesOrNull(messageObject),
                     targetDialogId,
                     notify,
                     scheduleDate,
@@ -631,7 +644,12 @@ public class AyuForward {
             if (compressed && params != null && params.document != null) {
                 params.document.mime_type = "video/mp4";
             }
-            return dispatchParamsSync(params, file.getAbsolutePath(), targetDialogId, payStars, waitForMessage, waitForUpload);
+            boolean sent = dispatchParamsSync(params, file.getAbsolutePath(), targetDialogId, payStars, waitForMessage, waitForUpload);
+            if (sent && captionTooLong) {
+                updateForwardingState("Sending the full caption as a text message...");
+                sendTextSync(messageObject, sourceText, targetDialogId, notify, scheduleDate, payStars);
+            }
+            return sent;
         }
 
         if (photo != null) {
@@ -798,6 +816,11 @@ public class AyuForward {
             messageText = null;
         }
         return messageText;
+    }
+
+    /** The account's server-side caption limit (1024, more for premium) as enforced by the UI. */
+    private int maxCaptionLength() {
+        return org.telegram.messenger.MessagesController.getInstance(currentAccount).maxCaptionLength;
     }
 
     private String getTextFallback(String sourceText, String caption) {
