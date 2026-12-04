@@ -104,6 +104,77 @@ public class LockedTransferRunner {
         uploadLabel = s == null ? "" : s;
     }
 
+    // Big detail list: chosen path, source info, stage timings, upload speed.
+    private static volatile String chosenPath = "";
+    private static volatile String sourceInfo = "";
+    private static volatile String stageHistory = "";
+    private static volatile long stageStartedAt;
+    private static volatile long upSpeedBps;
+    private static volatile long lastUpBytes = -1, lastUpAt, lastUpTotal;
+
+    public static void setChosenPath(String p) {
+        chosenPath = p == null ? "" : p;
+        changed();
+    }
+
+    public static void setSourceInfo(String s) {
+        sourceInfo = s == null ? "" : s;
+        changed();
+    }
+
+    // Per-part status list for the Locked transfers screen ("bigger list"):
+    // state per index: 0 waiting, 1 uploading, 2 sent, 3 failed.
+    private static volatile int[] partStates;
+    private static volatile int partUploadPct;
+    private static volatile long partsTotalBytes, partsSentBytes;
+
+    public static void setPartsTotal(int n, long totalBytes) {
+        partStates = n > 0 ? new int[n] : null;
+        partsTotalBytes = totalBytes;
+        partsSentBytes = 0;
+        partUploadPct = 0;
+        changed();
+    }
+
+    public static void notePartUploading(int i, int pct) {
+        int[] ps = partStates;
+        if (ps == null || i < 0 || i >= ps.length) return;
+        ps[i] = 1;
+        partUploadPct = Math.max(0, Math.min(100, pct));
+    }
+
+    public static void notePartDone(int i, boolean sent, long partBytes) {
+        int[] ps = partStates;
+        if (ps == null || i < 0 || i >= ps.length) return;
+        ps[i] = sent ? 2 : 3;
+        if (sent) partsSentBytes += partBytes;
+        partUploadPct = 0;
+        changed();
+    }
+
+    /** Compact ranges: "1-3 sent | 4 uploading 82% | 5-49 waiting", plus sent count. */
+    private static String partsSummary() {
+        int[] ps = partStates;
+        if (ps == null) return "";
+        String[] names = {"waiting", "uploading", "sent", "failed"};
+        int sent = 0;
+        for (int st : ps) if (st == 2) sent++;
+        StringBuilder b = new StringBuilder("Parts: ").append(sent).append('/').append(ps.length)
+                .append(" sent · ").append(ps.length - sent).append(" left · ")
+                .append(partsSentBytes >> 20).append('/').append(partsTotalBytes >> 20).append(" MB sent");
+        int i = 0;
+        while (i < ps.length) {
+            int st = ps[i], j = i;
+            while (j + 1 < ps.length && ps[j + 1] == st) j++;
+            b.append("\n").append(i + 1);
+            if (j > i) b.append('-').append(j + 1);
+            b.append(' ').append(names[st]);
+            if (st == 1) b.append(' ').append(partUploadPct).append('%');
+            i = j + 1;
+        }
+        return b.toString();
+    }
+
     /** Split mode: the ticker shows split progress instead of the decoder/encoder lines. */
     public static void setSplitMode(boolean on) {
         splitMode = on;
@@ -168,7 +239,15 @@ public class LockedTransferRunner {
     }
 
     public static void setStage(String s) {
+        long now = System.currentTimeMillis();
+        if (!stage.isEmpty() && stageStartedAt > 0) {
+            long secs = Math.max(0, (now - stageStartedAt) / 1000);
+            String done = stage + " (" + (secs / 60) + ":" + String.format("%02d", secs % 60) + ")";
+            stageHistory = stageHistory.isEmpty() ? done : (stageHistory + " | " + done);
+            if (stageHistory.length() > 400) stageHistory = stageHistory.substring(stageHistory.length() - 400);
+        }
         stage = s == null ? "" : s;
+        stageStartedAt = now;
         changed();
     }
 
@@ -181,6 +260,14 @@ public class LockedTransferRunner {
         watchFile = f;
         progressPct = 0;
         uploadLabel = "";
+        partStates = null;
+        partUploadPct = 0;
+        chosenPath = "";
+        sourceInfo = "";
+        stageHistory = "";
+        stageStartedAt = 0;
+        upSpeedBps = 0;
+        lastUpBytes = -1;
         compStart = System.currentTimeMillis();
         lastProgAt = compStart;
         lastDecAt = lastEncAt = compStart;
@@ -213,14 +300,26 @@ public class LockedTransferRunner {
                 long el = (now - compStart) / 1000;
                 long idle = (now - lastProgAt) / 1000;
                 if (splitMode) {
-                    detail = stage + "\nRunning " + (el / 60) + ":" + String.format("%02d", el % 60)
+                    detail = (sourceInfo.isEmpty() ? "" : sourceInfo + "\n")
+                            + (chosenPath.isEmpty() ? "" : "Path: " + chosenPath + "\n")
+                            + stage + "\nRunning " + (el / 60) + ":" + String.format("%02d", el % 60)
                             + " | split so far " + (splitWritten >> 20) + " MB"
                             + (lastEvent.isEmpty() ? "" : "\nSplitting: " + lastEvent);
                     changed();
                     AndroidUtilities.runOnUIThread(r[0], 1500);
                     return;
                 }
-                detail = stage + "\nRunning " + (el / 60) + ":" + String.format("%02d", el % 60)
+                String header = (sourceInfo.isEmpty() ? "" : sourceInfo + "\n")
+                        + (chosenPath.isEmpty() ? "" : "Path: " + chosenPath + "\n")
+                        + (stageHistory.isEmpty() ? "" : stageHistory + "\n");
+                String partsLine = partsSummary();
+                if (!partsLine.isEmpty()) {
+                    detail = header + (detail.isEmpty() ? stage : detail) + "\n" + partsLine;
+                    changed();
+                    AndroidUtilities.runOnUIThread(r[0], 1500);
+                    return;
+                }
+                detail = header + stage + "\nRunning " + (el / 60) + ":" + String.format("%02d", el % 60)
                         + " | output file " + (size >> 20) + " MB (" + (encBytes >> 20) + " MB encoded)"
                         + "\nDecoded " + mmss(decPts) + " of " + mmss(totalUs) + " (" + decFrames + " frames, last " + ((now - lastDecAt) / 1000) + " s ago)"
                         + "\nEncoded " + mmss(encPts) + " (" + encFrames + " frames, last " + ((now - lastEncAt) / 1000) + " s ago)"
@@ -279,10 +378,23 @@ public class LockedTransferRunner {
                         return;
                     }
                     int pct = (int) Math.max(0, Math.min(100, up * 100 / total));
+                    long nowUp = System.currentTimeMillis();
+                    if (total == lastUpTotal && lastUpBytes >= 0 && up > lastUpBytes && nowUp > lastUpAt) {
+                        long inst = (up - lastUpBytes) * 1000 / (nowUp - lastUpAt);
+                        upSpeedBps = upSpeedBps == 0 ? inst : (upSpeedBps * 3 + inst) / 4;
+                    } else if (total != lastUpTotal) {
+                        upSpeedBps = 0;
+                    }
+                    lastUpBytes = up; lastUpAt = nowUp; lastUpTotal = total;
+                    int[] psNow = partStates;
+                    if (psNow != null) {
+                        for (int k = 0; k < psNow.length; k++) if (psNow[k] == 1) { partUploadPct = pct; break; }
+                    }
                     waitingUpload = false;
                     detail = "";
                     status = "Uploading the compressed video...";
-                    progressPhase = "Uploading " + (uploadLabel.isEmpty() ? "" : uploadLabel + " ") + (up >> 20) + " / " + (total >> 20) + " MB";
+                    progressPhase = "Uploading " + (uploadLabel.isEmpty() ? "" : uploadLabel + " ") + (up >> 20) + " / " + (total >> 20) + " MB"
+                            + (upSpeedBps > 0 ? " · " + (upSpeedBps >= 1048576 ? (upSpeedBps >> 20) + " MB/s" : (upSpeedBps >> 10) + " KB/s") : "");
                     if (pct != progressPct) {
                         progressPct = pct;
                         long now = System.currentTimeMillis();

@@ -66,6 +66,10 @@ public class OversizeCompressor {
             r.reason = "no duration";
             return r;
         }
+        com.radolyn.ayugram.transfer.LockedTransferRunner.setSourceInfo(
+                w + "x" + h + (fps > 0 ? "@" + fps : "") + " · " + (r.sourceBytes >> 20) + " MB · "
+                + (durMs / 60000) + ":" + String.format("%02d", (durMs / 1000) % 60)
+                + " -> " + limitBytes / 1000000 + " MB limit");
         // Telegram's own send flow scales every video (long edge 480..3840 by quality, HD default 1280)
         // and caps framerate. Encoding source-resolution 4K60 - above all in the software fallback -
         // runs at about a frame per second, and the oversized params are the likely hang trigger on
@@ -94,6 +98,7 @@ public class OversizeCompressor {
             if (useFfmpeg) {
                 // Built-in ffmpeg decode path for sources the platform decoder stalls on.
                 // tw/th are the stored-orientation target dims; the muxer gets the rotation hint.
+                com.radolyn.ayugram.transfer.LockedTransferRunner.setChosenPath("ffmpeg software decode + MediaCodec encode (platform decoder stalled)");
                 com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("Decoding with built-in ffmpeg");
                 MediaController.VideoConvertorListener cb = new MediaController.VideoConvertorListener() {
                     @Override public boolean checkConversionCanceled() { return false; }
@@ -111,6 +116,7 @@ public class OversizeCompressor {
                 // the loop starves upstream waiting for decoder frames (observed: 25 frames in 64 s
                 // on a Red Magic 4K60 HEVC source). Under ~2 decoded fps after a 30 s grace the
                 // attempt is canceled and the ffmpeg decode path takes over.
+                com.radolyn.ayugram.transfer.LockedTransferRunner.setChosenPath("MediaCodec hardware decode + encode");
                 final boolean[] stalled = {false};
                 MediaController.VideoConvertorListener cb = new MediaController.VideoConvertorListener() {
                     @Override public boolean checkConversionCanceled() {
