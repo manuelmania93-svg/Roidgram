@@ -95,6 +95,29 @@ public class LockedTransferRunner {
     public static long getDecodedFrames() { return decFrames; }
     public static long getStatsStartedAt() { return statsStartedAt; }
     private static volatile String lastEvent = "";
+    private static volatile boolean splitMode;
+    private static volatile long splitWritten;
+
+    /** Split mode: the ticker shows split progress instead of the decoder/encoder lines. */
+    public static void setSplitMode(boolean on) {
+        splitMode = on;
+        if (on) {
+            splitWritten = 0;
+            lastEvent = "";
+            progressPhase = "Splitting losslessly";
+            progressPct = 0;
+            lastDecAt = lastEncAt = System.currentTimeMillis();
+        }
+        changed();
+    }
+
+    public static void noteSplitPart(int i, int n, long bytes) {
+        splitWritten += bytes;
+        lastEvent = "Part " + i + "/" + n + ": " + (bytes >> 20) + " MB";
+        progressPct = Math.max(0, Math.min(100, Math.round(i * 100f / n)));
+        lastProgAt = System.currentTimeMillis();
+        changed();
+    }
 
     public static void noteDecoded(long ptsUs, boolean rendered) {
         decPts = Math.max(decPts, ptsUs);
@@ -153,6 +176,7 @@ public class LockedTransferRunner {
         progressPct = 0;
         compStart = System.currentTimeMillis();
         lastProgAt = compStart;
+        lastDecAt = lastEncAt = compStart;
         stage = "Encode attempt " + attempt + " at " + (bitrate / 1000) + " kbit/s video";
         changed();
     }
@@ -181,6 +205,14 @@ public class LockedTransferRunner {
                 long size = f != null ? f.length() : 0;
                 long el = (now - compStart) / 1000;
                 long idle = (now - lastProgAt) / 1000;
+                if (splitMode) {
+                    detail = stage + "\nRunning " + (el / 60) + ":" + String.format("%02d", el % 60)
+                            + " | split so far " + (splitWritten >> 20) + " MB"
+                            + (lastEvent.isEmpty() ? "" : "\nSplitting: " + lastEvent);
+                    changed();
+                    AndroidUtilities.runOnUIThread(r[0], 1500);
+                    return;
+                }
                 detail = stage + "\nRunning " + (el / 60) + ":" + String.format("%02d", el % 60)
                         + " | output file " + (size >> 20) + " MB (" + (encBytes >> 20) + " MB encoded)"
                         + "\nDecoded " + mmss(decPts) + " of " + mmss(totalUs) + " (" + decFrames + " frames, last " + ((now - lastDecAt) / 1000) + " s ago)"

@@ -33,6 +33,7 @@ public class LosslessVideoSplitter {
 
     /** ok=false (with reason) when the file does not need splitting or cannot be split. */
     public static SplitResult split(String src, File outDir, long limitBytes) {
+        com.radolyn.ayugram.transfer.LockedTransferRunner.setSplitMode(true);
         SplitResult r = new SplitResult();
         File in = new File(src);
         long fileLen = in.length();
@@ -134,8 +135,7 @@ public class LosslessVideoSplitter {
                     return r;
                 }
                 r.parts.add(part);
-                com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent(
-                        "Part " + (p + 1) + "/" + ranges.size() + ": " + (part.length() >> 20) + " MB");
+                com.radolyn.ayugram.transfer.LockedTransferRunner.noteSplitPart(p + 1, ranges.size(), part.length());
             }
             r.ok = true;
             return r;
@@ -146,6 +146,7 @@ public class LosslessVideoSplitter {
             return r;
         } finally {
             probe.release();
+            com.radolyn.ayugram.transfer.LockedTransferRunner.setSplitMode(false);
         }
     }
 
