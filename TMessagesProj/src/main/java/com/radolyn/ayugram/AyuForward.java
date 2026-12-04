@@ -467,6 +467,7 @@ public class AyuForward {
                     boolean splitOptIn = org.telegram.messenger.ApplicationLoader.applicationContext
                             .getSharedPreferences("locked_transfer", 0).getBoolean("split_oversize_lossless", false);
                     boolean splitResume = rjPref != null && rjPref.splitMsgId == messageObject.getId() && rjPref.splitParts > 1;
+                    org.telegram.messenger.video.LosslessVideoSplitter.SplitResult sr = null;
                     if (splitOptIn || splitResume) {
                     // Lossless split into parts under the limit (stream copy,
                     // keyframe cuts, minutes instead of an hours-long re-encode). Conversion
@@ -515,7 +516,6 @@ public class AyuForward {
                                 (vw > 0 ? vw + "x" + vh + " " : "") + codec + " · "
                                 + (file.length() >> 20) + " MB · " + (vd / 60) + ":" + String.format("%02d", vd % 60));
                     } catch (Throwable ignore) {}
-                    org.telegram.messenger.video.LosslessVideoSplitter.SplitResult sr;
                     if (resumedParts != null) {
                         sr = new org.telegram.messenger.video.LosslessVideoSplitter.SplitResult();
                         sr.ok = true;
@@ -613,7 +613,9 @@ public class AyuForward {
                     File outFile = new File(org.telegram.messenger.ApplicationLoader.applicationContext.getCacheDir(), "lt_compress_" + messageObject.getId() + "_" + System.currentTimeMillis() + ".mp4");
                     tempCopies.add(outFile);
                     com.radolyn.ayugram.transfer.LockedTransferRunner.setVideoCompressionActive(true);
-                    com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("Split did not finish (" + (sr.reason == null ? "unknown" : sr.reason) + ") - converting the whole video");
+                    com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent(sr == null
+                            ? "Split off - converting the whole video"
+                            : "Split did not finish (" + (sr.reason == null ? "unknown" : sr.reason) + ") - converting the whole video");
                     org.telegram.messenger.video.OversizeCompressor.Result cr;
                     try {
                         cr = org.telegram.messenger.video.OversizeCompressor.compress(file.getAbsolutePath(), outFile, limit);
