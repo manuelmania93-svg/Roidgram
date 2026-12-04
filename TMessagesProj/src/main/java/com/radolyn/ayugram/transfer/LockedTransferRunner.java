@@ -610,6 +610,9 @@ public class LockedTransferRunner {
             @Override
             public void onItemDone(MessageObject m, boolean sent) {
                 activeItemId = 0;
+                if (sent) {
+                    maybeDeleteOriginal(job, m);
+                }
                 if (sent && job.splitMsgId == m.getId()) {
                     job.clearSplit();
                 }
@@ -769,6 +772,28 @@ public class LockedTransferRunner {
                 step();
             });
         });
+    }
+
+    /** Opt-in (Locked transfers screen): delete the local copy of the source video after it is confirmed fully sent. */
+    private static void maybeDeleteOriginal(LockedTransferJob job, MessageObject m) {
+        try {
+            if (!ApplicationLoader.applicationContext.getSharedPreferences("locked_transfer", 0)
+                    .getBoolean("delete_original_after_sent", false)) {
+                return;
+            }
+            if (m == null || !m.isVideo()) {
+                return;
+            }
+            File f = pathOf(job.account, m);
+            long mb = f != null && f.exists() ? (f.length() >> 20) : 0;
+            if (f != null && f.exists() && f.delete()) {
+                FileLog.d("locked transfer: original deleted after confirmed send (" + mb + " MB)");
+                AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext,
+                        "Original video deleted from this phone.", android.widget.Toast.LENGTH_SHORT).show());
+            }
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
     }
 
     private static File pathOf(int account, MessageObject m) {

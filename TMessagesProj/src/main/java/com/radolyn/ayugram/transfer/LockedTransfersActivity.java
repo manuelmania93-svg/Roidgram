@@ -19,7 +19,7 @@ import org.telegram.ui.ActionBar.Theme;
 import java.util.ArrayList;
 
 /** Simple list of locked-transfer jobs with Resume / Pause / Retry failed / Resend uncertain / Remove. */
-public class LockedTransfersActivity extends BaseFragment implements LockedTransferRunner.Listener {
+public class LockedTransfersActivity extends BaseFragment implements LockedTransferRunner.Listener, JoinSplitRunner.Listener {
     private LinearLayout list;
     private Context ctx;
 
@@ -52,6 +52,7 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
     public void onResume() {
         super.onResume();
         LockedTransferRunner.setListener(this);
+        JoinSplitRunner.setListener(this);
         rebuild();
     }
 
@@ -59,6 +60,7 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
     public void onPause() {
         super.onPause();
         LockedTransferRunner.setListener(null);
+        JoinSplitRunner.setListener(null);
     }
 
     @Override
@@ -99,6 +101,34 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
             lp.edit().putLong("test_cap_bytes", testOn ? 0 : 50L * 1024 * 1024).apply();
             rebuild();
         }));
+        final boolean delOn = lp.getBoolean("delete_original_after_sent", false);
+        list.addView(text("Delete original after transfer", true, false));
+        list.addView(text(delOn
+                ? "ON: after a video is confirmed fully sent, its local copy on this phone is deleted (source message and chats stay untouched). For converted videos the chat then holds only the compressed copy."
+                : "OFF: original videos stay on this phone after the transfer.", false, true));
+        list.addView(button(delOn ? "Turn off" : "Turn on: delete originals after success", v -> {
+            lp.edit().putBoolean("delete_original_after_sent", !delOn).apply();
+            rebuild();
+        }));
+        list.addView(text("Join split videos", true, false));
+        if (JoinSplitRunner.scanning) {
+            list.addView(text("Scanning chats for split parts...", false, true));
+        } else if (JoinSplitRunner.running) {
+            list.addView(text(JoinSplitRunner.status, false, false));
+            if (JoinSplitRunner.pct >= 0) {
+                android.widget.ProgressBar pb = new android.widget.ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal);
+                pb.setMax(100);
+                pb.setProgress(JoinSplitRunner.pct);
+                list.addView(pb, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, AndroidUtilities.dp(8)));
+            }
+            list.addView(button("Cancel join", v -> JoinSplitRunner.cancel()));
+        } else {
+            list.addView(text("Combine the parts of a split video back into one MP4 on this phone (lossless, saved to Movies/Roidgram). The parts stay in the chat.", false, true));
+            list.addView(button("Find split videos and join", v -> startJoinFlow()));
+            if (!JoinSplitRunner.lastResult.isEmpty()) {
+                list.addView(text(JoinSplitRunner.lastResult, false, true));
+            }
+        }
         ArrayList<LockedTransferJob> jobs = LockedTransferStore.all();
         if (jobs.isEmpty()) {
             list.addView(text("No locked transfers yet.", true, false));
@@ -108,6 +138,49 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
         for (LockedTransferJob j : jobs) {
             list.addView(card(j));
         }
+    }
+
+    private void startJoinFlow() {
+        JoinSplitRunner.scanForGroups(groups -> {
+            if (groups.isEmpty()) {
+                AlertDialog.Builder b = new AlertDialog.Builder(ctx);
+                b.setTitle("No split videos found");
+                b.setMessage("No split-part videos were found in the recent history of your transfer targets or Saved Messages. Scroll the chat so the parts load, then try again.");
+                b.setPositiveButton("OK", null);
+                showDialog(b.create());
+                return;
+            }
+            String[] items = new String[groups.size()];
+            for (int i = 0; i < groups.size(); i++) {
+                JoinSplitRunner.Group g = groups.get(i);
+                items[i] = g.chatTitle + ": " + g.label();
+            }
+            AlertDialog.Builder b = new AlertDialog.Builder(ctx);
+            b.setTitle("Join which video?");
+            b.setItems(items, (d, which) -> {
+                JoinSplitRunner.Group g = groups.get(which);
+                if (!JoinSplitRunner.isComplete(g)) {
+                    AlertDialog.Builder b2 = new AlertDialog.Builder(ctx);
+                    b2.setTitle("Parts missing");
+                    b2.setMessage("Only " + g.parts.size() + " of " + g.total + " parts are in the recent history. Scroll the chat so all parts load, then try again.");
+                    b2.setPositiveButton("OK", null);
+                    showDialog(b2.create());
+                    return;
+                }
+                AlertDialog.Builder b3 = new AlertDialog.Builder(ctx);
+                b3.setTitle("Join " + g.total + " parts?");
+                b3.setMessage("Downloads any missing parts, joins them in order (lossless) and saves one MP4 to Movies/Roidgram. The parts stay in the chat.");
+                b3.setPositiveButton("Join", (d2, w2) -> {
+                    JoinSplitRunner.startJoin(g);
+                    rebuild();
+                });
+                b3.setNegativeButton("Cancel", null);
+                showDialog(b3.create());
+            });
+            b.setNegativeButton("Cancel", null);
+            showDialog(b.create());
+        });
+        rebuild();
     }
 
     private View card(LockedTransferJob j) {
