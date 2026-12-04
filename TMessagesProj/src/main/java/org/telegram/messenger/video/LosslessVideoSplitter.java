@@ -80,15 +80,18 @@ public class LosslessVideoSplitter {
             probe.selectTrack(vTrack);
             ArrayList<Long> syncs = new ArrayList<>();
             int scanned = 0;
+            long indexStartAt = System.currentTimeMillis();
             while (true) {
                 long t = probe.getSampleTime();
                 if (t < 0) break;
                 if ((probe.getSampleFlags() & MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
                     syncs.add(t);
                 }
-                if ((++scanned & 0x3FF) == 0) {
-                    com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent(
-                            "Indexing keyframes: " + (t / 1000000) + " s of " + (durationUs / 1000000) + " s");
+                if ((++scanned & 0x3FF) == 0 && t > 0) {
+                    long el = System.currentTimeMillis() - indexStartAt;
+                    long eta = (el * Math.max(0, durationUs - t) / t) / 1000;
+                    com.radolyn.ayugram.transfer.LockedTransferRunner.noteSplitIndex(
+                            (int) Math.min(99, t * 100 / durationUs), eta);
                 }
                 if (!probe.advance()) break;
             }
@@ -127,12 +130,13 @@ public class LosslessVideoSplitter {
                 return r;
             }
 
+            long writeStartAt = System.currentTimeMillis();
             for (int p = 0; p < ranges.size(); p++) {
                 long pStart = ranges.get(p)[0];
                 long pEnd = ranges.get(p)[1];
                 File part = new File(outDir, in.getName().replaceFirst("(\\.[^.]*)?$", "")
                         + "_part" + (p + 1) + "of" + ranges.size() + ".mp4");
-                if (!remuxRange(src, part, vTrack, aTrack, pStart, pEnd, rotation)) {
+                if (!remuxRange(src, part, vTrack, aTrack, pStart, pEnd, rotation, durationUs, writeStartAt)) {
                     r.reason = "remux failed at part " + (p + 1);
                     for (File f : r.parts) f.delete();
                     part.delete();
@@ -157,7 +161,8 @@ public class LosslessVideoSplitter {
 
     /** Copies samples in [startUs, endUs) (endUs<0 = EOF) into a fresh MP4, pts rebased to 0. */
     private static boolean remuxRange(String src, File out, int vTrack, int aTrack,
-                                      long startUs, long endUs, int rotation) {
+                                      long startUs, long endUs, int rotation,
+                                      long totalDurationUs, long writeStartAt) {
         MediaExtractor ex = new MediaExtractor();
         MediaMuxer mux = null;
         boolean started = false;
@@ -178,10 +183,21 @@ public class LosslessVideoSplitter {
             ex.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
             java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocateDirect(16 * 1024 * 1024);
             boolean vDone = false, aDone = aTrack < 0;
+            long maxPts = startUs;
+            int progCount = 0;
             while (!vDone || !aDone) {
                 int track = ex.getSampleTrackIndex();
                 long pts = ex.getSampleTime();
                 if (track < 0 || pts < 0) break;
+                if (pts > maxPts) {
+                    maxPts = pts;
+                    if ((++progCount & 0x3FF) == 0) {
+                        long el = System.currentTimeMillis() - writeStartAt;
+                        long eta = (el * Math.max(0, totalDurationUs - maxPts) / maxPts) / 1000;
+                        com.radolyn.ayugram.transfer.LockedTransferRunner.noteSplitWrite(
+                                (int) Math.min(99, maxPts * 100 / totalDurationUs), eta);
+                    }
+                }
                 boolean isVideo = track == vTrack;
                 // stop a track once it reaches the boundary (audio may run 100 ms over)
                 long limit = isVideo ? endUs : (endUs < 0 ? -1 : endUs + 100_000);

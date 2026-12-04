@@ -207,6 +207,7 @@ public class LockedTransferRunner {
         if (on) {
             splitWritten = 0;
             lastEvent = "";
+            status = "Splitting the video losslessly into parts (this can take a while)...";
             progressPhase = "Splitting losslessly";
             progressPct = 0;
             lastDecAt = lastEncAt = System.currentTimeMillis();
@@ -214,6 +215,29 @@ public class LockedTransferRunner {
             lastEvent = "";
             status = "";
         }
+        changed();
+    }
+
+    private static String fmtEta(long sec) {
+        if (sec < 0) return "";
+        if (sec < 60) return "~" + sec + " s";
+        if (sec < 3600) return "~" + (sec / 60) + ":" + String.format("%02d", sec % 60) + " min";
+        return "~" + (sec / 3600) + " h " + ((sec % 3600) / 60) + " min";
+    }
+
+    /** Keyframe-index phase of the lossless split: pct of the duration indexed, measured ETA. */
+    public static void noteSplitIndex(int pct, long etaSec) {
+        progressPct = Math.max(0, Math.min(100, pct));
+        lastEvent = "Indexing keyframes: " + progressPct + "%"
+                + (etaSec >= 0 ? " · ETA " + fmtEta(etaSec) : "");
+        changed();
+    }
+
+    /** Split-write phase: continuous overall pct (position in the source), measured ETA. */
+    public static void noteSplitWrite(int pct, long etaSec) {
+        progressPct = Math.max(0, Math.min(100, pct));
+        lastEvent = "Writing parts: " + progressPct + "%"
+                + (etaSec >= 0 ? " · ETA " + fmtEta(etaSec) : "");
         changed();
     }
 
