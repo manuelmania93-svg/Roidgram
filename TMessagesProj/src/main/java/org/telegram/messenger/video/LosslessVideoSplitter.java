@@ -160,7 +160,7 @@ public class LosslessVideoSplitter {
             MediaFormat vf = ex.getTrackFormat(vTrack);
             ex.selectTrack(vTrack);
             if (aTrack >= 0) ex.selectTrack(aTrack);
-            mux = new MediaMuxer(out.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG4);
+            mux = new MediaMuxer(out.getAbsolutePath(), MediaMuxer.MUXER_OUTPUT_MPEG4);
             if (rotation == 90 || rotation == 180 || rotation == 270) {
                 mux.setOrientationHint(rotation);
             }
