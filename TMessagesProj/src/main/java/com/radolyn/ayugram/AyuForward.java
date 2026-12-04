@@ -114,6 +114,11 @@ public class AyuForward {
         compressOversize = v;
     }
 
+    /** Cancel path: resume-keeping is off, so the next deleteTempCopies removes everything. */
+    public void clearKeepForResume() {
+        keepForResume.clear();
+    }
+
     /** Deletes only compressed copies this forwarder created in the app cache. */
     public void deleteTempCopies() {
         for (File f : tempCopies) {

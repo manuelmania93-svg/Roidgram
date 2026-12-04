@@ -149,6 +149,14 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
         row.setGravity(Gravity.START);
         if (running) {
             row.addView(button("Pause", v -> LockedTransferRunner.pause()));
+            row.addView(button("Cancel", v -> {
+                AlertDialog.Builder b = new AlertDialog.Builder(ctx);
+                b.setTitle("Cancel this transfer?");
+                b.setMessage("The transfer stops and the job is removed from this list. Parts already sent stay in the target chat; nothing is deleted from any chat.");
+                b.setPositiveButton("Cancel transfer", (d, w) -> LockedTransferRunner.cancel());
+                b.setNegativeButton("Keep running", null);
+                showDialog(b.create());
+            }));
         } else {
             if (j.hasPending()) {
                 row.addView(button("Resume", v -> {

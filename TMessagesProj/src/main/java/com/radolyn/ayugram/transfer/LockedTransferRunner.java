@@ -45,6 +45,7 @@ public class LockedTransferRunner {
     private static LockedTransferJob current;
     private static AyuForward forward;
     private static boolean stopRequested;
+    private static boolean cancelRequested;
     private static String status = "";
     private static int failStreak;
     private static final HashMap<Integer, MessageObject> cache = new HashMap<>();
@@ -533,6 +534,20 @@ public class LockedTransferRunner {
         changed();
     }
 
+    /** Stops the running transfer and removes the job. Chats and other files are never touched. */
+    public static void cancel() {
+        if (current == null) {
+            return;
+        }
+        cancelRequested = true;
+        stopRequested = true;
+        status = "Canceling...";
+        if (forward != null) {
+            forward.requestStop();
+        }
+        changed();
+    }
+
     public static void start(LockedTransferJob job, MessageObject preloadedThreadTop) {
         AndroidUtilities.runOnUIThread(() -> startInternal(job, preloadedThreadTop));
     }
@@ -556,6 +571,7 @@ public class LockedTransferRunner {
         }
         current = job;
         stopRequested = false;
+        cancelRequested = false;
         failStreak = 0;
         job.lastError = null;
         threadTop = preloadedThreadTop;
@@ -621,7 +637,12 @@ public class LockedTransferRunner {
                 return;
             }
             if (stopRequested) {
-                finish("Paused.");
+                if (cancelRequested) {
+                    LockedTransferStore.remove(job);
+                    finish("Canceled. Parts already sent stay in the target chat.");
+                } else {
+                    finish("Paused.");
+                }
                 return;
             }
             if (failStreak >= MAX_FAIL_STREAK) {
@@ -715,6 +736,9 @@ public class LockedTransferRunner {
             forward.forwardMessages(batch, job.targetDialogId, false, job.hideCaption, job.notify, 0, 0, shouldContinue -> {
                 job.settleInflight();
                 if (forward != null) {
+                    if (cancelRequested) {
+                        forward.clearKeepForResume();
+                    }
                     forward.deleteTempCopies();
                 }
                 for (MessageObject m : batch) {
@@ -734,7 +758,12 @@ public class LockedTransferRunner {
                 LockedTransferStore.changed();
                 if (!shouldContinue) {
                     String reason = forward != null ? forward.consumeLastFailureReason() : null;
-                    finish(stopRequested ? "Paused." : (reason != null && reason.length() > 0 ? reason : "Stopped."));
+                    if (stopRequested && cancelRequested) {
+                        LockedTransferStore.remove(job);
+                        finish("Canceled. Parts already sent stay in the target chat.");
+                    } else {
+                        finish(stopRequested ? "Paused." : (reason != null && reason.length() > 0 ? reason : "Stopped."));
+                    }
                     return;
                 }
                 step();
