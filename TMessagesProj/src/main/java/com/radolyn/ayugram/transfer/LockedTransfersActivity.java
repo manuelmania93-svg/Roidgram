@@ -95,10 +95,21 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
         list.removeAllViews();
         final android.content.SharedPreferences lp = ctx.getSharedPreferences("locked_transfer", 0);
         final boolean testOn = lp.getLong("test_cap_bytes", 0) > 0;
+        final boolean splitOn = lp.getBoolean("split_oversize_lossless", false);
         list.addView(text("Video limit for compression", true, false));
-        list.addView(text(testOn ? "TEST MODE: videos of 50 MB or more are compressed to under 50 MB. Use this only with your own small test file." : "Normal: videos at or over 2 GB (also with Premium) are compressed to fit under 2 GB.", false, true));
+        list.addView(text(testOn ? "TEST MODE: videos of 50 MB or more are compressed to under 50 MB. Use this only with your own small test file." : (splitOn
+                ? "Normal: videos at or over 2 GB (also with Premium) are split losslessly into parts under 2 GB (switch below)."
+                : "Normal: videos at or over 2 GB (also with Premium) are converted into one MP4 under 2 GB."), false, true));
         list.addView(button(testOn ? "Switch to normal limit" : "Switch to test mode (50 MB)", v -> {
             lp.edit().putLong("test_cap_bytes", testOn ? 0 : 50L * 1024 * 1024).apply();
+            rebuild();
+        }));
+        list.addView(text("Split oversize videos instead of converting", true, false));
+        list.addView(text(splitOn
+                ? "ON: a video at or over the limit is cut losslessly into parts under the limit (fast, original quality, several files; the parts can be joined again below)."
+                : "OFF: a video at or over the limit is converted into one MP4 under the limit (slower, one file).", false, true));
+        list.addView(button(splitOn ? "Turn off: convert into one file" : "Turn on: split into parts", v -> {
+            lp.edit().putBoolean("split_oversize_lossless", !splitOn).apply();
             rebuild();
         }));
         final boolean delOn = lp.getBoolean("delete_original_after_sent", false);

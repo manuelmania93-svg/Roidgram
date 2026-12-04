@@ -460,7 +460,15 @@ public class AyuForward {
             if (compressOversize && messageObject.isVideo() && !messageObject.isGif()) {
                 long limit = uploadLimitFor(currentAccount);
                 if (file.length() >= limit) {
-                    // Fast path first: lossless split into parts under the limit (stream copy,
+                    // Splitting is opt-in (Locked transfers screen switch, default OFF):
+                    // the default for over-limit videos is conversion into one MP4, per the
+                    // approved blueprint. An already-split resumed job always continues as split.
+                    com.radolyn.ayugram.transfer.LockedTransferJob rjPref = com.radolyn.ayugram.transfer.LockedTransferRunner.getCurrent();
+                    boolean splitOptIn = org.telegram.messenger.ApplicationLoader.applicationContext
+                            .getSharedPreferences("locked_transfer", 0).getBoolean("split_oversize_lossless", false);
+                    boolean splitResume = rjPref != null && rjPref.splitMsgId == messageObject.getId() && rjPref.splitParts > 1;
+                    if (splitOptIn || splitResume) {
+                    // Lossless split into parts under the limit (stream copy,
                     // keyframe cuts, minutes instead of an hours-long re-encode). Conversion
                     // below remains the fallback when the file cannot be split.
                     com.radolyn.ayugram.transfer.LockedTransferRunner.resetDisplay();
@@ -570,7 +578,8 @@ public class AyuForward {
                                     null,
                                     i == n - 1 && groupState.finalItem,
                                     hasMediaSpoilers,
-                                    invertMedia
+                                    invertMedia,
+                                    part.getName()
                             );
                             if (partParams != null && partParams.document != null) {
                                 partParams.document.mime_type = "video/mp4";
@@ -598,6 +607,7 @@ public class AyuForward {
                             sendTextSync(messageObject, sourceText, targetDialogId, notify, scheduleDate, payStars);
                         }
                         return true;
+                    }
                     }
                     updateForwardingState("Compressing video to fit the upload limit...");
                     File outFile = new File(org.telegram.messenger.ApplicationLoader.applicationContext.getCacheDir(), "lt_compress_" + messageObject.getId() + "_" + System.currentTimeMillis() + ".mp4");
@@ -639,7 +649,8 @@ public class AyuForward {
                     groupToken,
                     groupState.finalItem,
                     hasMediaSpoilers,
-                    invertMedia
+                    invertMedia,
+                    compressed ? compressedFileName(messageObject, document) : null
             );
             if (compressed && params != null && params.document != null) {
                 params.document.mime_type = "video/mp4";
@@ -818,6 +829,33 @@ public class AyuForward {
         return messageText;
     }
 
+    /** Name for a converted video: the original file name with the extension forced to .mp4. */
+    private static String compressedFileName(MessageObject messageObject, TLRPC.Document source) {
+        String n = null;
+        if (source != null && source.attributes != null) {
+            for (TLRPC.DocumentAttribute a : source.attributes) {
+                if (a instanceof TLRPC.TL_documentAttributeFilename && !TextUtils.isEmpty(a.file_name)) {
+                    n = a.file_name;
+                    break;
+                }
+            }
+        }
+        if (TextUtils.isEmpty(n) && messageObject != null) {
+            try {
+                String mn = messageObject.getFileName();
+                if (!TextUtils.isEmpty(mn)) {
+                    n = mn;
+                }
+            } catch (Throwable ignore) {
+            }
+        }
+        if (TextUtils.isEmpty(n)) {
+            return null;
+        }
+        int dot = n.lastIndexOf('.');
+        return (dot > 0 ? n.substring(0, dot) : n) + ".mp4";
+    }
+
     /** The account's server-side caption limit (1024, more for premium) as enforced by the UI. */
     private int maxCaptionLength() {
         return org.telegram.messenger.MessagesController.getInstance(currentAccount).maxCaptionLength;
@@ -993,10 +1031,15 @@ public class AyuForward {
     }
 
     private SendMessagesHelper.SendMessageParams buildOriginalDocumentParams(MessageObject messageObject, TLRPC.Document sourceDocument, File file, String caption, ArrayList<TLRPC.MessageEntity> entities, long targetDialogId, boolean notify, int scheduleDate, Long groupToken, boolean finalItem, boolean hasMediaSpoilers, boolean invertMedia) {
+        return buildOriginalDocumentParams(messageObject, sourceDocument, file, caption, entities, targetDialogId, notify, scheduleDate, groupToken, finalItem, hasMediaSpoilers, invertMedia, null);
+    }
+
+    private SendMessagesHelper.SendMessageParams buildOriginalDocumentParams(MessageObject messageObject, TLRPC.Document sourceDocument, File file, String caption, ArrayList<TLRPC.MessageEntity> entities, long targetDialogId, boolean notify, int scheduleDate, Long groupToken, boolean finalItem, boolean hasMediaSpoilers, boolean invertMedia, String preferredFileName) {
         TLRPC.TL_document document = mapDocument(messageObject, sourceDocument, file, false);
         if (document == null) {
             return null;
         }
+        applyFileName(document, file, preferredFileName);
         SendMessagesHelper.SendMessageParams sendParams = SendMessagesHelper.SendMessageParams.of(
                 document,
                 null,
@@ -1043,11 +1086,47 @@ public class AyuForward {
         mapped.thumbs = source.thumbs;
         mapped.video_thumbs = source.video_thumbs;
         mapped.localThumbPath = source.localThumbPath;
-        mapped.attributes = source.attributes;
+        mapped.attributes = source.attributes != null ? new ArrayList<>(source.attributes) : new ArrayList<>();
         if (messageObject != null && messageObject.isGif()) {
             mapped.mime_type = "video/mp4";
         }
         return mapped;
+    }
+
+    /** Guarantees a real file name on the sent document: an explicit preferred name wins
+     * (split parts: "<name>_partIofN.mp4"; converted: original base name + ".mp4"), then the
+     * source's own filename attribute, then the local file's name. */
+    private static void applyFileName(TLRPC.TL_document doc, File f, String preferred) {
+        if (doc == null) {
+            return;
+        }
+        String name = preferred;
+        if (TextUtils.isEmpty(name) && doc.attributes != null) {
+            for (TLRPC.DocumentAttribute a : doc.attributes) {
+                if (a instanceof TLRPC.TL_documentAttributeFilename && !TextUtils.isEmpty(a.file_name)) {
+                    name = a.file_name;
+                    break;
+                }
+            }
+        }
+        if (TextUtils.isEmpty(name) && f != null) {
+            name = f.getName();
+        }
+        if (TextUtils.isEmpty(name)) {
+            return;
+        }
+        if (doc.attributes == null) {
+            doc.attributes = new ArrayList<>();
+        }
+        for (TLRPC.DocumentAttribute a : doc.attributes) {
+            if (a instanceof TLRPC.TL_documentAttributeFilename) {
+                a.file_name = name;
+                return;
+            }
+        }
+        TLRPC.TL_documentAttributeFilename fn = new TLRPC.TL_documentAttributeFilename();
+        fn.file_name = name;
+        doc.attributes.add(fn);
     }
 
     private TLRPC.TL_photo mapPhoto(TLRPC.Photo source, File file) {
