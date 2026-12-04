@@ -55,7 +55,7 @@ public class FfmpegFallbackConvertor {
                 aenc.start();
             }
 
-            muxer = new MediaMuxer(out.getAbsolutePath(), MediaMuxer.MUXER_OUTPUT_MPEG_4);
+            muxer = new MediaMuxer(out.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
             if (rotation == 90 || rotation == 180 || rotation == 270) {
                 muxer.setOrientationHint(rotation);
             }
