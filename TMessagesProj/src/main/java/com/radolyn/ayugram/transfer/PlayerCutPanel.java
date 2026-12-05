@@ -190,7 +190,7 @@ public class PlayerCutPanel extends FrameLayout {
         fastBtn.setOnClickListener(v -> setExact(false));
         exactBtn.setOnClickListener(v -> setExact(true));
 
-        TextView modeNote = label("Fast: lossless, snaps to keyframes (snapped times shown in the result). Exact: frame-accurate re-encode (Telegram HD).", 11, GRAY, false);
+        TextView modeNote = label("Fast: lossless, snaps to keyframes (snapped times shown in the result). Exact: frame-accurate re-encode at ORIGINAL quality (resolution, fps, near-source bitrate; refuses with a message if the phone cannot encode it).", 11, GRAY, false);
         modeNote.setPadding(0, dp(4), 0, dp(6));
         col.addView(modeNote);
 
@@ -480,7 +480,6 @@ public class PlayerCutPanel extends FrameLayout {
         final boolean ex = exact;
         final File out = new File(getContext().getCacheDir(), "pcut_" + System.currentTimeMillis() + ".mp4");
         statusLine.setText(ex ? "Cutting " + fmtTime(s) + " - " + fmtTime(e) + " (Exact, re-encoding)..." : "Cutting " + fmtTime(s) + " - " + fmtTime(e) + " (Fast, lossless)...");
-        final long limit = Math.max(256L * 1024 * 1024, Math.min(4L * 1024 * 1024 * 1024, new File(path).length()));
         new Thread(() -> {
             if (ex) {
                 startProgressPoll();
@@ -489,7 +488,7 @@ public class PlayerCutPanel extends FrameLayout {
             long snappedA = -1, snappedB = -1;
             boolean ok;
             if (ex) {
-                org.telegram.messenger.video.OversizeCompressor.Result r = org.telegram.messenger.video.OversizeCompressor.compressRange(path, out, limit, s, e);
+                org.telegram.messenger.video.OversizeCompressor.Result r = org.telegram.messenger.video.OversizeCompressor.compressRangeOriginalQuality(path, out, s, e);
                 ok = r.ok && r.file != null && r.file.length() > 0;
                 reason = r.reason;
             } else {
