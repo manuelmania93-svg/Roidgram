@@ -88,6 +88,14 @@ public class LockedTransferJob {
         }
     }
 
+    /** Slow upload that could not be confirmed: not failed, not sent - the message may still land. */
+    public void markUncertain(int messageId) {
+        int i = indexOf(messageId);
+        if (i >= 0 && states[i] == INFLIGHT) {
+            states[i] = UNCERTAIN;
+        }
+    }
+
     public void noteSplitReady(int messageId, int parts) {
         splitMsgId = messageId;
         splitParts = parts;

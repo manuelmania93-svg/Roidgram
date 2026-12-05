@@ -73,7 +73,16 @@ public abstract class AyuSequentialUtils {
         return allLocalCopiesReady(currentAccount, messages);
     }
 
-    public static boolean dispatchSendSync(int currentAccount, long targetDialogId, String uploadPath, boolean waitForMessage, boolean waitForUpload, DispatchAction action) {
+    /** dispatchSendSync outcome: server-confirmed, timed out (may still land), or failed. */
+    public static final int SEND_CONFIRMED = 1, SEND_UNCERTAIN = 0, SEND_FAILED = -1;
+
+    /**
+     * Returns SEND_CONFIRMED only on a real server-side confirmation, SEND_FAILED on an
+     * explicit upload/send failure, and SEND_UNCERTAIN when the wait timed out - a slow
+     * upload may still complete in the background, so the caller must not claim success
+     * (and must not delete the source) in that state.
+     */
+    public static int dispatchSendSync(int currentAccount, long targetDialogId, String uploadPath, boolean waitForMessage, boolean waitForUpload, DispatchAction action) {
         DummyMessageWaiter messageWaiter = waitForMessage ? new DummyMessageWaiter(currentAccount) : null;
         DummyFileUploadWaiter uploadWaiter = waitForUpload && !TextUtils.isEmpty(uploadPath) ? new DummyFileUploadWaiter(currentAccount, uploadPath) : null;
         long dialogId = 0L;
@@ -99,11 +108,18 @@ public abstract class AyuSequentialUtils {
             }
             uploadWaiter.await();
         }
-        if (messageWaiter != null) {
+        int result = SEND_CONFIRMED;
+        if (uploadWaiter != null && uploadWaiter.hasFailed()) {
+            result = uploadWaiter.isTimedOut() ? SEND_UNCERTAIN : SEND_FAILED;
+        }
+        if (result == SEND_CONFIRMED && messageWaiter != null) {
             messageWaiter.await();
+            if (messageWaiter.hasFailed()) {
+                result = messageWaiter.isTimedOut() ? SEND_UNCERTAIN : SEND_FAILED;
+            }
         }
 
-        return true;
+        return result;
     }
 
     private static long resolveDialogId(int currentAccount, long targetDialogId) {

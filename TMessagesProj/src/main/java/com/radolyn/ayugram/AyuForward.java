@@ -100,10 +100,13 @@ public class AyuForward {
 
     public interface ItemListener {
         void onItemStart(MessageObject messageObject);
-        void onItemDone(MessageObject messageObject, boolean sent);
+        /** result: AyuSequentialUtils.SEND_CONFIRMED / SEND_UNCERTAIN / SEND_FAILED */
+        void onItemDone(MessageObject messageObject, int result);
     }
 
     private volatile ItemListener itemListener;
+    /** Outcome of the last forwardSingleMessage call: AyuSequentialUtils.SEND_*. */
+    private volatile int lastItemResult = AyuSequentialUtils.SEND_FAILED;
     private volatile boolean compressOversize;
     private final java.util.concurrent.CopyOnWriteArrayList<File> tempCopies = new java.util.concurrent.CopyOnWriteArrayList<>();
     /** Split parts of an unfinished item: kept across runs so a resume can reuse them. */
@@ -395,15 +398,23 @@ public class AyuForward {
                 if (il != null) {
                     il.onItemStart(messageObject);
                 }
-                if (!forwardSingleMessage(messageObject, targetDialogId, hideCaption, notify, scheduleDate, payStars, groupState)) {
+                boolean itemOk = forwardSingleMessage(messageObject, targetDialogId, hideCaption, notify, scheduleDate, payStars, groupState);
+                int itemResult = lastItemResult;
+                if (!itemOk) {
                     if (il != null) {
-                        il.onItemDone(messageObject, false);
+                        il.onItemDone(messageObject, itemResult);
                     }
                     onMessageSkipped();
+                    if (itemResult == AyuSequentialUtils.SEND_UNCERTAIN) {
+                        // Slow upload: the message may still land in the background.
+                        // Stop the run here instead of piling more items into the unknown.
+                        failRun(taskId, lastFailureReason != null ? lastFailureReason : "Upload could not be confirmed (slow connection). The message may still arrive - check the chat, then Resend uncertain.", onComplete);
+                        return;
+                    }
                     continue;
                 }
                 if (il != null) {
-                    il.onItemDone(messageObject, true);
+                    il.onItemDone(messageObject, AyuSequentialUtils.SEND_CONFIRMED);
                 }
                 onMessageSent();
             }
@@ -416,6 +427,7 @@ public class AyuForward {
     }
 
     private boolean forwardSingleMessage(MessageObject messageObject, long targetDialogId, boolean hideCaption, boolean notify, int scheduleDate, long payStars, ForwardGroupState groupState) {
+        lastItemResult = AyuSequentialUtils.SEND_FAILED;
         String sourceText = resolveMessageText(messageObject);
         boolean mediaDownloadable = AyuMessageUtils.isMediaDownloadable(messageObject, false);
         if (TextUtils.isEmpty(sourceText) && !mediaDownloadable) {
@@ -457,6 +469,9 @@ public class AyuForward {
                     : LocaleController.getString(R.string.ForceForwardStatusDocumentCopy)));
 
             boolean compressed = false;
+            // Compressed/cut cache copy kept for resume (deleted only on a confirmed send
+            // or an explicit cancel) - a retry reuses it instead of re-encoding for ~30 min.
+            String compressedKeepPath = null;
             if (compressOversize && messageObject.isVideo() && !messageObject.isGif()) {
                 long limit = uploadLimitFor(currentAccount);
                 if (file.length() >= limit) {
@@ -492,6 +507,8 @@ public class AyuForward {
                                     file = xr.file;
                                     if (file.length() < limit) {
                                         compressed = true;
+                                        compressedKeepPath = file.getAbsolutePath();
+                                        keepForResume.add(compressedKeepPath);
                                         cutHandled = true;
                                         com.radolyn.ayugram.transfer.LockedTransferRunner.setStageStatus("Custom cut (Exact) done: " + (file.length() >> 20) + " MB. Starting the upload.");
                                     } else {
@@ -511,6 +528,8 @@ public class AyuForward {
                                     file = cutRes.file;
                                     if (file.length() < limit) {
                                         compressed = true;
+                                        compressedKeepPath = file.getAbsolutePath();
+                                        keepForResume.add(compressedKeepPath);
                                         cutHandled = true;
                                         com.radolyn.ayugram.transfer.LockedTransferRunner.setStageStatus("Custom cut done: " + (file.length() >> 20) + " MB. Starting the upload.");
                                     } else {
@@ -642,10 +661,15 @@ public class AyuForward {
                             if (partParams != null && partParams.document != null) {
                                 partParams.document.mime_type = "video/mp4";
                             }
-                            boolean partSent = dispatchParamsSync(partParams, part.getAbsolutePath(), targetDialogId,
+                            int partRes = dispatchParamsSync(partParams, part.getAbsolutePath(), targetDialogId,
                                     i == 0 ? payStars : 0, true, true);
-                            com.radolyn.ayugram.transfer.LockedTransferRunner.notePartDone(i, partSent, part.length());
-                            if (!partSent) {
+                            com.radolyn.ayugram.transfer.LockedTransferRunner.notePartDone(i, partRes == AyuSequentialUtils.SEND_CONFIRMED, part.length());
+                            if (partRes != AyuSequentialUtils.SEND_CONFIRMED) {
+                                if (partRes == AyuSequentialUtils.SEND_UNCERTAIN) {
+                                    setFailureReason("Part " + (i + 1) + "/" + n + " could not be confirmed (slow upload) - it may still arrive. Check the chat, then Resend uncertain: sent parts are kept.");
+                                    lastItemResult = AyuSequentialUtils.SEND_UNCERTAIN;
+                                    return false;
+                                }
                                 failedParts++;
                                 com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("Part " + (i + 1) + "/" + n + " failed - continuing with the next part");
                             }
@@ -664,21 +688,36 @@ public class AyuForward {
                             updateForwardingState("Sending the full caption as a text message...");
                             sendTextSync(messageObject, sourceText, targetDialogId, notify, scheduleDate, payStars);
                         }
+                        lastItemResult = AyuSequentialUtils.SEND_CONFIRMED;
                         return true;
                     }
                     }
                     updateForwardingState("Compressing video to fit the upload limit...");
-                    File outFile = new File(org.telegram.messenger.ApplicationLoader.applicationContext.getCacheDir(), "lt_compress_" + messageObject.getId() + "_" + System.currentTimeMillis() + ".mp4");
+                    File outFile = new File(org.telegram.messenger.ApplicationLoader.applicationContext.getCacheDir(), "lt_compress_" + messageObject.getId() + ".mp4");
                     tempCopies.add(outFile);
-                    com.radolyn.ayugram.transfer.LockedTransferRunner.setVideoCompressionActive(true);
-                    com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent(sr == null
-                            ? "Split off - converting the whole video"
-                            : "Split did not finish (" + (sr.reason == null ? "unknown" : sr.reason) + ") - converting the whole video");
                     org.telegram.messenger.video.OversizeCompressor.Result cr;
-                    try {
-                        cr = org.telegram.messenger.video.OversizeCompressor.compress(file.getAbsolutePath(), outFile, limit);
-                    } finally {
-                        com.radolyn.ayugram.transfer.LockedTransferRunner.setVideoCompressionActive(false);
+                    if (outFile.exists() && outFile.length() > 0 && outFile.length() < limit) {
+                        // Resume: the previous run's compressed copy survived, reuse it.
+                        cr = new org.telegram.messenger.video.OversizeCompressor.Result();
+                        cr.ok = true;
+                        cr.converted = true;
+                        cr.file = outFile;
+                        cr.outBytes = outFile.length();
+                        com.radolyn.ayugram.transfer.LockedTransferRunner.setChosenPath("convert (resumed - reusing the existing MP4)");
+                        com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("Reusing the existing compressed video (" + (outFile.length() >> 20) + " MB) - continuing the upload");
+                    } else {
+                        if (outFile.exists()) {
+                            outFile.delete();
+                        }
+                        com.radolyn.ayugram.transfer.LockedTransferRunner.setVideoCompressionActive(true);
+                        com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent(sr == null
+                                ? "Split off - converting the whole video"
+                                : "Split did not finish (" + (sr.reason == null ? "unknown" : sr.reason) + ") - converting the whole video");
+                        try {
+                            cr = org.telegram.messenger.video.OversizeCompressor.compress(file.getAbsolutePath(), outFile, limit);
+                        } finally {
+                            com.radolyn.ayugram.transfer.LockedTransferRunner.setVideoCompressionActive(false);
+                        }
                     }
                     if (!cr.ok || cr.file == null || cr.file.length() >= limit) {
                         FileLog.e("oversize compress failed: " + cr.reason);
@@ -690,6 +729,8 @@ public class AyuForward {
                     }
                     file = cr.file;
                     compressed = true;
+                    compressedKeepPath = cr.file.getAbsolutePath();
+                    keepForResume.add(compressedKeepPath);
                     final String okText = "Compressed to " + (file.length() >> 20) + " MB. Starting the upload.";
                     com.radolyn.ayugram.transfer.LockedTransferRunner.setStageStatus(okText);
                     org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(org.telegram.messenger.ApplicationLoader.applicationContext, okText, android.widget.Toast.LENGTH_LONG).show());
@@ -698,11 +739,21 @@ public class AyuForward {
             }
             boolean captionTooLong = !hideCaption && !TextUtils.isEmpty(sourceText)
                     && sourceText.length() > maxCaptionLength();
+            // Opt-in (Locked transfers screen, default OFF): the converted/cut video's
+            // caption starts with its file name, so the name is visible in the chat.
+            String effectiveText = sourceText;
+            String sentName = compressed ? compressedFileName(messageObject, document) : null;
+            if (compressed && !hideCaption && !TextUtils.isEmpty(sentName)
+                    && org.telegram.messenger.ApplicationLoader.applicationContext
+                    .getSharedPreferences("locked_transfer", 0).getBoolean("caption_file_name", false)) {
+                effectiveText = TextUtils.isEmpty(sourceText) ? sentName : sentName + "\n" + sourceText;
+                captionTooLong = effectiveText.length() > maxCaptionLength();
+            }
             SendMessagesHelper.SendMessageParams params = buildOriginalDocumentParams(
                     messageObject,
                     document,
                     file,
-                    hideCaption || captionTooLong ? null : sourceText,
+                    hideCaption || captionTooLong ? null : effectiveText,
                     hideCaption || captionTooLong ? null : copyEntitiesOrNull(messageObject),
                     targetDialogId,
                     notify,
@@ -711,17 +762,28 @@ public class AyuForward {
                     groupState.finalItem,
                     hasMediaSpoilers,
                     invertMedia,
-                    compressed ? compressedFileName(messageObject, document) : null
+                    sentName
             );
             if (compressed && params != null && params.document != null) {
                 params.document.mime_type = "video/mp4";
             }
-            boolean sent = dispatchParamsSync(params, file.getAbsolutePath(), targetDialogId, payStars, waitForMessage, waitForUpload);
-            if (sent && captionTooLong) {
-                updateForwardingState("Sending the full caption as a text message...");
-                sendTextSync(messageObject, sourceText, targetDialogId, notify, scheduleDate, payStars);
+            int sendRes = dispatchParamsSync(params, file.getAbsolutePath(), targetDialogId, payStars, waitForMessage, waitForUpload);
+            if (sendRes == AyuSequentialUtils.SEND_CONFIRMED) {
+                if (compressedKeepPath != null) {
+                    keepForResume.remove(compressedKeepPath);
+                }
+                if (captionTooLong) {
+                    updateForwardingState("Sending the full caption as a text message...");
+                    sendTextSync(messageObject, effectiveText, targetDialogId, notify, scheduleDate, payStars);
+                }
+                lastItemResult = AyuSequentialUtils.SEND_CONFIRMED;
+                return true;
             }
-            return sent;
+            lastItemResult = sendRes;
+            if (sendRes == AyuSequentialUtils.SEND_UNCERTAIN) {
+                setFailureReason("The upload is taking longer than the app can confirm (slow connection). The video may still arrive - check the chat, then Resend uncertain.");
+            }
+            return false;
         }
 
         if (photo != null) {
@@ -750,9 +812,12 @@ public class AyuForward {
                     hasMediaSpoilers,
                     invertMedia
             );
-            return dispatchParamsSync(params, resolvePhotoUploadTrackingPath(params.photo), targetDialogId, payStars, waitForMessage, waitForUpload);
+            int photoRes = dispatchParamsSync(params, resolvePhotoUploadTrackingPath(params.photo), targetDialogId, payStars, waitForMessage, waitForUpload);
+            lastItemResult = photoRes;
+            return photoRes == AyuSequentialUtils.SEND_CONFIRMED;
         }
 
+        lastItemResult = AyuSequentialUtils.SEND_CONFIRMED;
         return true;
     }
 
@@ -993,7 +1058,7 @@ public class AyuForward {
         applySendContext(params, payStars);
 
         return AyuSequentialUtils.dispatchSendSync(currentAccount, targetDialogId, null, true, false, () ->
-                SendMessagesHelper.getInstance(currentAccount).sendMessage(params));
+                SendMessagesHelper.getInstance(currentAccount).sendMessage(params)) == AyuSequentialUtils.SEND_CONFIRMED;
     }
 
     private boolean sendStickerSync(MessageObject messageObject, long targetDialogId, boolean notify, int scheduleDate, long payStars) {
@@ -1022,12 +1087,12 @@ public class AyuForward {
                         payStars,
                         monoForumPeerId,
                         suggestionParams
-                ));
+                )) == AyuSequentialUtils.SEND_CONFIRMED;
     }
 
-    private boolean dispatchParamsSync(SendMessagesHelper.SendMessageParams params, String uploadTrackingPath, long targetDialogId, long payStars, boolean waitForMessage, boolean waitForUpload) {
+    private int dispatchParamsSync(SendMessagesHelper.SendMessageParams params, String uploadTrackingPath, long targetDialogId, long payStars, boolean waitForMessage, boolean waitForUpload) {
         if (params == null) {
-            return false;
+            return AyuSequentialUtils.SEND_FAILED;
         }
         applySendContext(params, payStars);
         String effectiveUploadPath = !TextUtils.isEmpty(uploadTrackingPath) ? uploadTrackingPath : params.path;

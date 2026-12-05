@@ -632,9 +632,11 @@ public class LockedTransferRunner {
             }
 
             @Override
-            public void onItemDone(MessageObject m, boolean sent) {
+            public void onItemDone(MessageObject m, int result) {
                 activeItemId = 0;
+                boolean sent = result == com.radolyn.ayugram.utils.seq.AyuSequentialUtils.SEND_CONFIRMED;
                 if (sent) {
+                    // Delete-original only on a real server confirmation - never on a timeout.
                     maybeDeleteOriginal(job, m);
                 }
                 if (sent && job.splitMsgId == m.getId()) {
@@ -644,10 +646,14 @@ public class LockedTransferRunner {
                 detail = "";
                 progressPct = -1;
                 progressPhase = "";
-                job.markDone(m.getId(), sent);
+                if (result == com.radolyn.ayugram.utils.seq.AyuSequentialUtils.SEND_UNCERTAIN) {
+                    job.markUncertain(m.getId());
+                } else {
+                    job.markDone(m.getId(), sent);
+                }
                 if (sent) {
                     failStreak = 0;
-                } else {
+                } else if (result != com.radolyn.ayugram.utils.seq.AyuSequentialUtils.SEND_UNCERTAIN) {
                     failStreak++;
                 }
                 LockedTransferStore.changed();

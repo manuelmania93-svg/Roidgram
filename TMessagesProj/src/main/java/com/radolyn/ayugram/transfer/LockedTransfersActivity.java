@@ -143,6 +143,15 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
             lp.edit().putBoolean("delete_original_after_sent", !delOn).apply();
             rebuild();
         }));
+        final boolean nameCapOn = lp.getBoolean("caption_file_name", false);
+        list.addView(text("File name in the caption", true, false));
+        list.addView(text(nameCapOn
+                ? "ON: the caption of a converted or cut video starts with its file name, so the name is visible right in the chat."
+                : "OFF: converted videos keep only your caption. (Telegram never shows a video's file name on the bubble - that is stock behavior.)", false, true));
+        list.addView(button(nameCapOn ? "Turn off" : "Turn on: file name in the caption", v -> {
+            lp.edit().putBoolean("caption_file_name", !nameCapOn).apply();
+            rebuild();
+        }));
         list.addView(text("Join split videos", true, false));
         if (JoinSplitRunner.scanning) {
             list.addView(text("Scanning chats for split parts...", false, true));

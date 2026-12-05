@@ -59,13 +59,32 @@ public abstract class SyncWaiter implements NotificationCenter.NotificationCente
         latch.countDown();
     }
 
+    private volatile long deadline;
+
+    /**
+     * Extends the wait window from now. Upload waiters call this on every progress
+     * event, so a healthy long upload never times out - only a stalled one does.
+     */
+    protected final void touch() {
+        deadline = System.currentTimeMillis() + DEFAULT_TIMEOUT_SECONDS * 1000L;
+    }
+
     public boolean await() {
-        boolean completed;
-        try {
-            completed = latch.await(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            completed = false;
+        if (deadline == 0) {
+            touch();
+        }
+        boolean completed = false;
+        while (!completed) {
+            long remaining = deadline - System.currentTimeMillis();
+            if (remaining <= 0) {
+                break;
+            }
+            try {
+                completed = latch.await(remaining, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
         }
         timedOut = !completed;
         if (!completed) {

@@ -16,6 +16,7 @@ public class DummyFileUploadWaiter extends SyncWaiter {
         notifications.add(NotificationCenter.fileUploaded);
         notifications.add(NotificationCenter.fileUploadFailed);
         notifications.add(NotificationCenter.filePreparingFailed);
+        notifications.add(NotificationCenter.fileUploadProgressChanged);
         notifications.add(NotificationCenter.messageReceivedByServer);
     }
 
@@ -42,6 +43,15 @@ public class DummyFileUploadWaiter extends SyncWaiter {
                 return;
             }
             process((String) args[1], true);
+            return;
+        }
+
+        if (id == NotificationCenter.fileUploadProgressChanged) {
+            // Any progress on our file proves the upload is alive: extend the wait
+            // window, so big throttled uploads are never killed by a fixed timeout.
+            if (args != null && args.length > 0 && args[0] instanceof String && matches((String) args[0])) {
+                touch();
+            }
             return;
         }
 
