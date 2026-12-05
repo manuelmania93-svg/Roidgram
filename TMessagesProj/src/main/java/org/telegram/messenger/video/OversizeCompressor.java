@@ -34,10 +34,23 @@ public class OversizeCompressor {
 
     /** limitBytes: the account's upload limit (FileLoader.DEFAULT_MAX_FILE_SIZE, x2 premium). */
     public static Result compress(String src, File out, long limitBytes) {
+        return compressInternal(src, out, limitBytes, 0, -1);
+    }
+
+    /**
+     * Custom cut, Exact mode: re-encodes only [startUs, endUs) (endUs<=0 = to the end),
+     * targeting the upload limit for the RANGE's duration. Hits the chosen times to the
+     * frame (no keyframe snapping), but takes about as long as the range itself.
+     */
+    public static Result compressRange(String src, File out, long limitBytes, long startUs, long endUs) {
+        return compressInternal(src, out, limitBytes, Math.max(0, startUs), endUs);
+    }
+
+    private static Result compressInternal(String src, File out, long limitBytes, long startUs, long endUs) {
         Result r = new Result();
         File in = new File(src);
         r.sourceBytes = in.length();
-        if (r.sourceBytes < limitBytes) {
+        if (r.sourceBytes < limitBytes && startUs <= 0 && endUs <= 0) {
             r.file = in;
             r.ok = true;
             return r;
@@ -73,6 +86,17 @@ public class OversizeCompressor {
             r.reason = "no duration";
             return r;
         }
+        // Effective range for a custom cut (Exact mode): the bitrate target and the
+        // progress bar use the range's duration, not the whole video's.
+        long fullDurUs = durMs * 1000L;
+        long rangeStartUs = Math.max(0, Math.min(startUs, fullDurUs - 1));
+        long rangeEndUs = endUs > 0 ? Math.min(endUs, fullDurUs) : fullDurUs;
+        if (rangeEndUs - rangeStartUs < 500_000L) {
+            r.reason = "cut range too short or start beyond the video length";
+            return r;
+        }
+        long effDurMs = (rangeEndUs - rangeStartUs) / 1000L;
+        boolean trimming = rangeStartUs > 0 || rangeEndUs < fullDurUs;
         com.radolyn.ayugram.transfer.LockedTransferRunner.setSourceInfo(
                 w + "x" + h + (fps > 0 ? "@" + fps : "") + " · " + (r.sourceBytes >> 20) + " MB · "
                 + (durMs / 60000) + ":" + String.format("%02d", (durMs / 1000) % 60)
@@ -93,14 +117,14 @@ public class OversizeCompressor {
                     "Scaling " + w + "x" + h + "@" + fps + " -> " + tw + "x" + th + "@" + tfps);
         }
         double target = limitBytes * (1.0 - MARGIN);
-        int videoBps = (int) Math.max(150_000, target * 8.0 / (durMs / 1000.0) - AUDIO_BPS);
+        int videoBps = (int) Math.max(150_000, target * 8.0 / (effDurMs / 1000.0) - AUDIO_BPS);
         boolean useFfmpeg = forceFfmpegDecode;
         for (int attempt = 1; attempt <= 3; attempt++) {
             r.attempts = attempt;
             r.lastBitrate = videoBps;
             if (out.exists()) out.delete();
             com.radolyn.ayugram.transfer.LockedTransferRunner.setCompressionWatch(out, attempt, videoBps);
-            com.radolyn.ayugram.transfer.LockedTransferRunner.resetFrameStats(durMs);
+            com.radolyn.ayugram.transfer.LockedTransferRunner.resetFrameStats(effDurMs);
             boolean error;
             if (useFfmpeg) {
                 // Built-in ffmpeg decode path for sources the platform decoder stalls on.
@@ -112,7 +136,7 @@ public class OversizeCompressor {
                     @Override public void didWriteData(long availableSize, float progress) {}
                 };
                 try {
-                    FfmpegFallbackConvertor.convert(src, out, tw, th, tfps, (int) rot, videoBps, AUDIO_BPS, durMs * 1000L, cb);
+                    FfmpegFallbackConvertor.convert(src, out, tw, th, tfps, (int) rot, videoBps, AUDIO_BPS, effDurMs * 1000L, cb, rangeStartUs, trimming ? rangeEndUs : -1);
                     error = false;
                 } catch (Throwable t) {
                     error = true;
@@ -147,7 +171,12 @@ public class OversizeCompressor {
                 info.framerate = tfps;
                 info.bitrate = videoBps;
                 info.originalBitrate = (int) origBr;
-                info.originalDuration = durMs;
+                info.originalDuration = effDurMs;
+                if (trimming) {
+                    info.startTime = rangeStartUs;
+                    info.endTime = rangeEndUs;
+                    info.estimatedDuration = effDurMs;
+                }
                 // swap result dims like MediaController does for rotated sources
                 int rw = info.resultWidth, rh = info.resultHeight;
                 if (rot == 90 || rot == 270) { int t = rw; rw = rh; rh = t; }
@@ -155,8 +184,8 @@ public class OversizeCompressor {
                         src, out, 0, (int) rot, false,
                         (int) w, (int) h, rw, rh,
                         info.framerate, videoBps, (int) origBr,
-                        -1, -1, -1,
-                        true, durMs, cb, info);
+                        rangeStartUs > 0 ? rangeStartUs : -1, trimming ? rangeEndUs : -1, -1,
+                        true, effDurMs, cb, info);
                 p.forceCbr = true;
                 try {
                     error = new MediaCodecVideoConvertor().convertVideo(p);

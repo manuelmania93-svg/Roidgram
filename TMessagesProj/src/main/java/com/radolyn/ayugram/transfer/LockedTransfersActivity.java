@@ -112,6 +112,28 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
             lp.edit().putBoolean("split_oversize_lossless", !splitOn).apply();
             rebuild();
         }));
+        final long cutStartUs = lp.getLong("cut_start_us", -1);
+        final long cutEndUs = lp.getLong("cut_end_us", -1);
+        final boolean cutExact = lp.getBoolean("cut_exact", false);
+        list.addView(text("Custom cut (optional)", true, false));
+        list.addView(text(cutStartUs < 0
+                ? "OFF: no range set. Over-limit videos follow the rule above (convert, or split when its switch is on)."
+                : "ON: an over-limit video is first cut to " + fmtCut(cutStartUs) + " - " + (cutEndUs > 0 ? fmtCut(cutEndUs) : "the end")
+                + (cutExact
+                ? " (Exact: only the range is re-encoded - hits your times to the frame, about as slow as the range is long)"
+                : " (Fast: lossless, snaps to the nearest keyframes - the job log shows the snapped times before the upload)")
+                + ". If the cut piece is still over the limit, the rule above applies to the cut piece."), false, true));
+        list.addView(button(cutStartUs < 0 ? "Set a range..." : "Change the range...", v -> showCutRangeDialog(lp, cutStartUs, cutEndUs)));
+        if (cutStartUs >= 0) {
+            list.addView(button(cutExact ? "Mode: Exact (re-encode) - tap for Fast" : "Mode: Fast (lossless) - tap for Exact", v -> {
+                lp.edit().putBoolean("cut_exact", !cutExact).apply();
+                rebuild();
+            }));
+            list.addView(button("Clear the range", v -> {
+                lp.edit().putLong("cut_start_us", -1).putLong("cut_end_us", -1).apply();
+                rebuild();
+            }));
+        }
         final boolean delOn = lp.getBoolean("delete_original_after_sent", false);
         list.addView(text("Delete original after transfer", true, false));
         list.addView(text(delOn
@@ -149,6 +171,58 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
         for (LockedTransferJob j : jobs) {
             list.addView(card(j));
         }
+    }
+
+    private void showCutRangeDialog(android.content.SharedPreferences lp, long curStartUs, long curEndUs) {
+        LinearLayout box = new LinearLayout(ctx);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = AndroidUtilities.dp(20);
+        box.setPadding(pad, AndroidUtilities.dp(8), pad, 0);
+        final android.widget.EditText start = new android.widget.EditText(ctx);
+        start.setHint("Start (h:mm:ss)");
+        if (curStartUs >= 0) start.setText(fmtCut(curStartUs));
+        final android.widget.EditText end = new android.widget.EditText(ctx);
+        end.setHint("End (h:mm:ss, empty = to the end)");
+        if (curEndUs > 0) end.setText(fmtCut(curEndUs));
+        box.addView(start);
+        box.addView(end);
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx);
+        b.setTitle("Custom cut range");
+        b.setView(box);
+        b.setNegativeButton("Cancel", null);
+        b.setPositiveButton("Save", (d, w) -> {
+            long s = parseCut(start.getText().toString().trim());
+            long e = end.getText().toString().trim().isEmpty() ? -1 : parseCut(end.getText().toString().trim());
+            if (s < 0 || (e != -1 && (e <= s))) {
+                android.widget.Toast.makeText(ctx, "Enter a start like 0:42:10; the end must be after the start (or empty).", android.widget.Toast.LENGTH_LONG).show();
+                return;
+            }
+            lp.edit().putLong("cut_start_us", s).putLong("cut_end_us", e).apply();
+            rebuild();
+        });
+        b.show();
+    }
+
+    /** Parses h:mm:ss / m:ss / ss into microseconds, -1 when invalid. */
+    private static long parseCut(String s) {
+        if (s == null || s.isEmpty()) return -1;
+        String[] p = s.split(":");
+        if (p.length < 1 || p.length > 3) return -1;
+        try {
+            long sec = 0;
+            for (String part : p) {
+                if (part.isEmpty() || part.length() > 2 && p.length > 1) return -1;
+                sec = sec * 60 + Long.parseLong(part);
+            }
+            return sec * 1_000_000L;
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    private static String fmtCut(long us) {
+        long s = Math.max(0, us / 1_000_000L);
+        return (s / 3600) + ":" + String.format("%02d:%02d", (s / 60) % 60, s % 60);
     }
 
     private void startJoinFlow() {

@@ -467,6 +467,64 @@ public class AyuForward {
                     boolean splitOptIn = org.telegram.messenger.ApplicationLoader.applicationContext
                             .getSharedPreferences("locked_transfer", 0).getBoolean("split_oversize_lossless", false);
                     boolean splitResume = rjPref != null && rjPref.splitMsgId == messageObject.getId() && rjPref.splitParts > 1;
+                    // Custom cut (opt-in, Locked transfers screen): a set Start cuts the chosen
+                    // range first - Fast = lossless keyframe cut, Exact = re-encode of just the
+                    // range. If the cut result is still over the limit, the normal rule below
+                    // (split switch, else convert) applies to the CUT piece, so nothing outside
+                    // the chosen range is ever sent. Resumed split jobs always continue as split.
+                    android.content.SharedPreferences cutPrefs = org.telegram.messenger.ApplicationLoader.applicationContext
+                            .getSharedPreferences("locked_transfer", 0);
+                    long cutStartUs = cutPrefs.getLong("cut_start_us", -1);
+                    long cutEndUs = cutPrefs.getLong("cut_end_us", -1);
+                    boolean cutExact = cutPrefs.getBoolean("cut_exact", false);
+                    boolean cutHandled = false;
+                    if (cutStartUs >= 0 && !splitResume) {
+                        File cutFile = new File(org.telegram.messenger.ApplicationLoader.applicationContext.getCacheDir(), "lt_cut_" + messageObject.getId() + "_" + System.currentTimeMillis() + ".mp4");
+                        tempCopies.add(cutFile);
+                        com.radolyn.ayugram.transfer.LockedTransferRunner.setVideoCompressionActive(true);
+                        try {
+                            if (cutExact) {
+                                updateForwardingState("Cutting the chosen range (Exact - re-encoding)...");
+                                com.radolyn.ayugram.transfer.LockedTransferRunner.setChosenPath("custom cut, Exact mode (re-encoding the range)");
+                                org.telegram.messenger.video.OversizeCompressor.Result xr = org.telegram.messenger.video.OversizeCompressor.compressRange(
+                                        file.getAbsolutePath(), cutFile, limit, cutStartUs, cutEndUs);
+                                if (xr.ok && xr.file != null && xr.file.length() > 0) {
+                                    file = xr.file;
+                                    if (file.length() < limit) {
+                                        compressed = true;
+                                        cutHandled = true;
+                                        com.radolyn.ayugram.transfer.LockedTransferRunner.setStageStatus("Custom cut (Exact) done: " + (file.length() >> 20) + " MB. Starting the upload.");
+                                    } else {
+                                        com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("Exact cut is still over the limit - the normal rule applies to the cut range");
+                                    }
+                                } else {
+                                    com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("Exact cut failed (" + (xr.reason == null ? "unknown" : xr.reason) + ") - the normal rule applies to the whole video");
+                                }
+                            } else {
+                                updateForwardingState("Cutting the chosen range (Fast - lossless)...");
+                                com.radolyn.ayugram.transfer.LockedTransferRunner.setChosenPath("custom cut, Fast mode (lossless, snaps to keyframes)");
+                                org.telegram.messenger.video.LosslessVideoSplitter.CutResult cutRes = org.telegram.messenger.video.LosslessVideoSplitter.cut(
+                                        file.getAbsolutePath(), cutFile, cutStartUs, cutEndUs);
+                                if (cutRes.ok) {
+                                    com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("Custom cut snapped to keyframes: "
+                                            + formatCutTime(cutRes.snappedStartUs) + " - " + formatCutTime(cutRes.snappedEndUs));
+                                    file = cutRes.file;
+                                    if (file.length() < limit) {
+                                        compressed = true;
+                                        cutHandled = true;
+                                        com.radolyn.ayugram.transfer.LockedTransferRunner.setStageStatus("Custom cut done: " + (file.length() >> 20) + " MB. Starting the upload.");
+                                    } else {
+                                        com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("Cut range is still over the limit - the normal rule applies to the cut range");
+                                    }
+                                } else {
+                                    com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("Custom cut failed (" + (cutRes.reason == null ? "unknown" : cutRes.reason) + ") - the normal rule applies to the whole video");
+                                }
+                            }
+                        } finally {
+                            com.radolyn.ayugram.transfer.LockedTransferRunner.setVideoCompressionActive(false);
+                        }
+                    }
+                    if (!cutHandled) {
                     org.telegram.messenger.video.LosslessVideoSplitter.SplitResult sr = null;
                     if (splitOptIn || splitResume) {
                     // Lossless split into parts under the limit (stream copy,
@@ -635,6 +693,7 @@ public class AyuForward {
                     final String okText = "Compressed to " + (file.length() >> 20) + " MB. Starting the upload.";
                     com.radolyn.ayugram.transfer.LockedTransferRunner.setStageStatus(okText);
                     org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(org.telegram.messenger.ApplicationLoader.applicationContext, okText, android.widget.Toast.LENGTH_LONG).show());
+                    }
                 }
             }
             boolean captionTooLong = !hideCaption && !TextUtils.isEmpty(sourceText)
@@ -832,6 +891,13 @@ public class AyuForward {
     }
 
     /** Name for a converted video: the original file name with the extension forced to .mp4. */
+    /** h:mm:ss for the job log's custom-cut messages. */
+    private static String formatCutTime(long us) {
+        if (us < 0) return "?";
+        long s = us / 1_000_000L;
+        return (s / 3600) + ":" + String.format("%02d:%02d", (s / 60) % 60, s % 60);
+    }
+
     private static String compressedFileName(MessageObject messageObject, TLRPC.Document source) {
         String n = null;
         if (source != null && source.attributes != null) {

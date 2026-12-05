@@ -33,6 +33,16 @@ public class FfmpegFallbackConvertor {
     public static long convert(String src, File out, int outW, int outH, int fps, int rotation,
                                int videoBps, int audioBps, long durationUs,
                                MediaController.VideoConvertorListener callback) {
+        return convert(src, out, outW, outH, fps, rotation, videoBps, audioBps, durationUs, callback, 0, -1);
+    }
+
+    /**
+     * Trim variant for the Exact custom cut: frames before startUs are decoded and skipped
+     * (ffmpeg has no seek here), the encode stops at endUs (<=0 = to the end).
+     */
+    public static long convert(String src, File out, int outW, int outH, int fps, int rotation,
+                               int videoBps, int audioBps, long durationUs,
+                               MediaController.VideoConvertorListener callback, long startUs, long endUs) {
         FfmpegVideoDecoder dec = FfmpegVideoDecoder.open(src, outW, outH);
         if (dec == null) throw new ConvertException("ffmpeg open failed");
         MediaCodec venc = null, aenc = null;
@@ -92,12 +102,17 @@ public class FfmpegFallbackConvertor {
                         queueEncoderEos(venc);
                     } else if (pts < 0) {
                         throw new ConvertException("ffmpeg video decode error");
+                    } else if (endUs > 0 && pts >= endUs) {
+                        videoInputDone = true;
+                        queueEncoderEos(venc);
+                    } else if (startUs > 0 && pts < startUs) {
+                        // before the chosen range: decoded and discarded
                     } else {
                         if (firstPts < 0) firstPts = pts;
                         long rel = pts - firstPts;
                         if (rel >= nextDue) {
                             nextDue = rel + frameIntervalUs;
-                            com.radolyn.ayugram.transfer.LockedTransferRunner.noteDecoded(pts, true);
+                            com.radolyn.ayugram.transfer.LockedTransferRunner.noteDecoded(pts - (startUs > 0 ? startUs : 0), true);
                             feedVideoEncoder(venc, vBuf, outW, outH, rel);
                         }
                     }
@@ -108,8 +123,12 @@ public class FfmpegFallbackConvertor {
                     if (n < 0) {
                         audioInputDone = true;
                         queueEncoderEos(aenc);
-                    } else if (n > 0) {
-                        feedAudioEncoder(aenc, aBuf, n, Math.max(0, ptsOut[0] - Math.max(0, firstPts)));
+                    } else if (endUs > 0 && ptsOut[0] >= endUs) {
+                        audioInputDone = true;
+                        queueEncoderEos(aenc);
+                    } else if (n > 0 && ptsOut[0] >= startUs) {
+                        long audioBase = firstPts >= 0 ? firstPts : Math.max(0, startUs);
+                        feedAudioEncoder(aenc, aBuf, n, Math.max(0, ptsOut[0] - audioBase));
                     }
                 }
                 // collect output formats, then start the muxer once all tracks are known
