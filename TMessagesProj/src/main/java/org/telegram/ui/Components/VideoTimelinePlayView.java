@@ -117,11 +117,6 @@ public class VideoTimelinePlayView extends View {
         invalidate();
     }
 
-    public void setRightProgress(float value) {
-        progressRight = Math.min(1f, Math.max(value, progressLeft));
-        invalidate();
-    }
-
     public float getRightProgress() {
         return progressRight;
     }
