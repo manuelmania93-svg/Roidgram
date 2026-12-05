@@ -351,6 +351,7 @@ import tw.nekomimi.nekogram.NekoConfig;
 import tw.nekomimi.nekogram.NekoXConfig;
 import tw.nekomimi.nekogram.helpers.ChatsHelper;
 import com.radolyn.ayugram.AyuForward;
+import com.radolyn.ayugram.transfer.PlayerCutPanel;
 import tw.nekomimi.nekogram.llm.LlmConfig;
 import tw.nekomimi.nekogram.translate.Translator;
 import tw.nekomimi.nekogram.translate.TranslatorKt;
@@ -941,6 +942,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
     private ActionBarMenu menu;
     private ActionBarMenuItem sendItem;
     private ActionBarMenuItem editItem;
+    private ActionBarMenuItem cutItem;
+    private PlayerCutPanel cutPanel;
     private ActionBarMenuItem masksItem;
     private ActionBarMenuItem deleteItem;
     private ActionBarMenuSubItem castItem;
@@ -2226,6 +2229,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
     private final static int gallery_menu_chromecast = 24;
     private final static int gallery_menu_create_sticker = 25;
     private final static int gallery_menu_delete2 = 26;
+    private final static int gallery_menu_cut = 27;
 
     private final static int gallery_menu_paint2 = 1001;
 
@@ -4971,6 +4975,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                         return;
                     }
                     closePhoto(true, false);
+                } else if (id == gallery_menu_cut) {
+                    openCutPanel();
                 } else if (id == gallery_menu_save) {
                     if (pageBlocksAdapter != null && !allowShare) {
                         return;
@@ -5960,6 +5966,9 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         masksItem.setContentDescription(getString(R.string.Masks));
         editItem = menu.addItem(gallery_menu_paint, R.drawable.msg_header_draw);
         editItem.setContentDescription(getString(R.string.AccDescrPhotoEditor));
+        cutItem = menu.addItem(gallery_menu_cut, R.drawable.media_crop);
+        cutItem.setContentDescription("Cut video");
+        setItemVisible(cutItem, false, false);
         sendItem = menu.addItem(gallery_menu_send, R.drawable.msg_header_share);
         sendItem.setContentDescription(getString(R.string.Forward));
 
@@ -15076,6 +15085,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                     menuItem.hideSubItem(gallery_menu_paint2);
                     setItemVisible(pipItem, true, false);
                 } else if (isVideo && !isLivePhoto) {
+                    setItemVisible(cutItem, true, false);
                     if (!noforwards || (slideshowMessageId == 0 ? MessageObject.getMedia(newMessageObject.messageOwner).webpage != null && MessageObject.getMedia(newMessageObject.messageOwner).webpage.url != null :
                             MessageObject.getMedia(imagesArr.get(0).messageOwner).webpage != null && MessageObject.getMedia(imagesArr.get(0).messageOwner).webpage.url != null)) {
                         menuItem.showSubItem(gallery_menu_openin);
@@ -15127,6 +15137,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                     } else {
                         menuItem.hideSubItem(gallery_menu_paint2);
                     }
+                    setItemVisible(cutItem, false, false);
                 }
                 String restrictionReason = MessagesController.getInstance(newMessageObject.currentAccount).getRestrictionReason(newMessageObject.messageOwner.restriction_reason);
                 if (!TextUtils.isEmpty(restrictionReason)) {
@@ -18615,7 +18626,63 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         }
     }
 
+    // Roidgram v4.25: scissors in the player top bar - cut A..B of the open video
+    // into a new MP4 (Fast lossless / Exact re-encode), saved to Movies/Roidgram.
+    private void openCutPanel() {
+        if (parentActivity == null || currentMessageObject == null || !currentMessageObject.isVideo()) {
+            return;
+        }
+        File f = FileLoader.getInstance(currentAccount).getPathToMessage(currentMessageObject.messageOwner);
+        if (f == null || !f.exists()) {
+            Toast.makeText(parentActivity, "Download the video first, then cut it.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (cutPanel == null) {
+            cutPanel = new PlayerCutPanel(parentActivity);
+            cutPanel.setDelegate(new PlayerCutPanel.Delegate() {
+                @Override
+                public long getPlayheadUs() {
+                    return videoPlayer != null ? videoPlayer.getCurrentPosition() * 1000L : -1;
+                }
+
+                @Override
+                public void seekToUs(long us) {
+                    if (videoPlayer != null) {
+                        videoPlayer.seekTo(us / 1000L);
+                    }
+                }
+
+                @Override
+                public void pauseVideo() {
+                    if (videoPlayer != null && videoPlayer.isPlaying()) {
+                        videoPlayer.pause();
+                    }
+                }
+
+                @Override
+                public void closeCutPanel() {
+                }
+            });
+            containerView.addView(cutPanel, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM));
+        }
+        if (videoPlayer != null && videoPlayer.isPlaying()) {
+            videoPlayer.pause();
+        }
+        long durMs = videoPlayer != null ? videoPlayer.getDuration() : 0;
+        String base = currentMessageObject.getFileName();
+        if (base != null) {
+            int dot = base.lastIndexOf('.');
+            if (dot > 0) {
+                base = base.substring(0, dot);
+            }
+        }
+        cutPanel.showFor(f.getAbsolutePath(), durMs > 0 && durMs != C.TIME_UNSET ? durMs * 1000L : -1, base);
+    }
+
     public void closePhoto(boolean animated, boolean fromEditMode) {
+        if (cutPanel != null && cutPanel.getVisibility() == View.VISIBLE && !cutPanel.isCutting()) {
+            cutPanel.hidePanel();
+        }
         if (stickerMakerView != null) {
             stickerMakerView.isThanosInProgress = false;
             if (cutOutBtn.isCancelState()) {
