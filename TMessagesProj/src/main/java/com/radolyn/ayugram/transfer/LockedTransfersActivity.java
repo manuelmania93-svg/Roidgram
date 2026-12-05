@@ -15,6 +15,8 @@ import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Cells.TextCheckCell;
+import org.telegram.ui.Cells.TextSettingsCell;
 
 import java.util.ArrayList;
 
@@ -38,10 +40,10 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
             }
         });
         ScrollView scroll = new ScrollView(context);
-        scroll.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
+        scroll.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray));
         list = new LinearLayout(context);
         list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(AndroidUtilities.dp(16), AndroidUtilities.dp(12), AndroidUtilities.dp(16), AndroidUtilities.dp(24));
+        list.setPadding(0, 0, 0, AndroidUtilities.dp(24));
         scroll.addView(list);
         fragmentView = scroll;
         rebuild();
@@ -88,6 +90,30 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
         return b;
     }
 
+    private TextView section(String s) {
+        TextView t = new TextView(ctx);
+        t.setText(s);
+        t.setTextSize(14);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader));
+        t.setPadding(AndroidUtilities.dp(21), AndroidUtilities.dp(16), AndroidUtilities.dp(21), AndroidUtilities.dp(6));
+        return t;
+    }
+
+    private LinearLayout whiteBox() {
+        LinearLayout b = new LinearLayout(ctx);
+        b.setOrientation(LinearLayout.VERTICAL);
+        b.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
+        return b;
+    }
+
+    private LinearLayout padded() {
+        LinearLayout p = new LinearLayout(ctx);
+        p.setOrientation(LinearLayout.VERTICAL);
+        p.setPadding(AndroidUtilities.dp(21), AndroidUtilities.dp(6), AndroidUtilities.dp(21), AndroidUtilities.dp(10));
+        return p;
+    }
+
     private void rebuild() {
         if (list == null) {
             return;
@@ -96,89 +122,108 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
         final android.content.SharedPreferences lp = ctx.getSharedPreferences("locked_transfer", 0);
         final boolean testOn = lp.getLong("test_cap_bytes", 0) > 0;
         final boolean splitOn = lp.getBoolean("split_oversize_lossless", false);
-        list.addView(text("Video limit for compression", true, false));
-        list.addView(text(testOn ? "TEST MODE: videos of 50 MB or more are compressed to under 50 MB. Use this only with your own small test file." : (splitOn
-                ? "Normal: videos at or over 2 GB (also with Premium) are split losslessly into parts under 2 GB (switch below)."
-                : "Normal: videos at or over 2 GB (also with Premium) are converted into one MP4 under 2 GB."), false, true));
-        list.addView(button(testOn ? "Switch to normal limit" : "Switch to test mode (50 MB)", v -> {
-            lp.edit().putLong("test_cap_bytes", testOn ? 0 : 50L * 1024 * 1024).apply();
-            rebuild();
-        }));
-        list.addView(text("Split oversize videos instead of converting", true, false));
-        list.addView(text(splitOn
-                ? "ON: a video at or over the limit is cut losslessly into parts under the limit (fast, original quality, several files; the parts can be joined again below)."
-                : "OFF: a video at or over the limit is converted into one MP4 under the limit (slower, one file).", false, true));
-        list.addView(button(splitOn ? "Turn off: convert into one file" : "Turn on: split into parts", v -> {
-            lp.edit().putBoolean("split_oversize_lossless", !splitOn).apply();
-            rebuild();
-        }));
+        final boolean nameCapOn = lp.getBoolean("caption_file_name", false);
+        final boolean delOn = lp.getBoolean("delete_original_after_sent", false);
         final long cutStartUs = lp.getLong("cut_start_us", -1);
         final long cutEndUs = lp.getLong("cut_end_us", -1);
         final boolean cutExact = lp.getBoolean("cut_exact", false);
-        list.addView(text("Custom cut (optional)", true, false));
-        list.addView(text(cutStartUs < 0
-                ? "OFF: no range set. Over-limit videos follow the rule above (convert, or split when its switch is on)."
-                : "ON: an over-limit video is first cut to " + fmtCut(cutStartUs) + " - " + (cutEndUs > 0 ? fmtCut(cutEndUs) : "the end")
-                + (cutExact
-                ? " (Exact: only the range is re-encoded - hits your times to the frame, about as slow as the range is long)"
-                : " (Fast: lossless, snaps to the nearest keyframes - the job log shows the snapped times before the upload)")
-                + ". If the cut piece is still over the limit, the rule above applies to the cut piece.", false, true));
-        list.addView(button(cutStartUs < 0 ? "Set a range..." : "Change the range...", v -> showCutRangeDialog(lp, cutStartUs, cutEndUs)));
-        if (cutStartUs >= 0) {
-            list.addView(button(cutExact ? "Mode: Exact (re-encode) - tap for Fast" : "Mode: Fast (lossless) - tap for Exact", v -> {
-                lp.edit().putBoolean("cut_exact", !cutExact).apply();
-                rebuild();
-            }));
-            list.addView(button("Clear the range", v -> {
-                lp.edit().putLong("cut_start_us", -1).putLong("cut_end_us", -1).apply();
-                rebuild();
-            }));
-        }
-        final boolean delOn = lp.getBoolean("delete_original_after_sent", false);
-        list.addView(text("Delete original after transfer", true, false));
-        list.addView(text(delOn
-                ? "ON: after a video is confirmed fully sent, its local copy on this phone is deleted (source message and chats stay untouched). For converted videos the chat then holds only the compressed copy."
-                : "OFF: original videos stay on this phone after the transfer.", false, true));
-        list.addView(button(delOn ? "Turn off" : "Turn on: delete originals after success", v -> {
-            lp.edit().putBoolean("delete_original_after_sent", !delOn).apply();
+
+        // ---- Options ----
+        list.addView(section("Options"));
+        LinearLayout opts = whiteBox();
+        TextCheckCell splitCell = new TextCheckCell(ctx);
+        splitCell.setTextAndValueAndCheck("Split into parts", splitOn
+                ? "On: over-limit videos are cut losslessly into parts (joinable below)"
+                : "Off: over-limit videos are converted into one MP4 under the limit", splitOn, true, true);
+        splitCell.setOnClickListener(v -> {
+            lp.edit().putBoolean("split_oversize_lossless", !splitOn).apply();
             rebuild();
-        }));
-        final boolean nameCapOn = lp.getBoolean("caption_file_name", false);
-        list.addView(text("File name in the caption", true, false));
-        list.addView(text(nameCapOn
-                ? "ON: the caption of a converted or cut video starts with its file name, so the name is visible right in the chat."
-                : "OFF: converted videos keep only your caption. (Telegram never shows a video's file name on the bubble - that is stock behavior.)", false, true));
-        list.addView(button(nameCapOn ? "Turn off" : "Turn on: file name in the caption", v -> {
+        });
+        opts.addView(splitCell);
+        TextCheckCell capCell = new TextCheckCell(ctx);
+        capCell.setTextAndValueAndCheck("File name in the caption", nameCapOn
+                ? "On: the caption of a converted or cut video starts with its file name"
+                : "Off: converted videos keep only your caption", nameCapOn, true, true);
+        capCell.setOnClickListener(v -> {
             lp.edit().putBoolean("caption_file_name", !nameCapOn).apply();
             rebuild();
-        }));
-        list.addView(text("Join split videos", true, false));
+        });
+        opts.addView(capCell);
+        TextSettingsCell cutCell = new TextSettingsCell(ctx);
+        cutCell.setTextAndValue("Custom cut", cutStartUs < 0 ? "Off" : fmtCut(cutStartUs) + " - " + (cutEndUs > 0 ? fmtCut(cutEndUs) : "end") + (cutExact ? ", Exact" : ", Fast"), true);
+        cutCell.setOnClickListener(v -> showCutRangeDialog(lp, cutStartUs, cutEndUs));
+        opts.addView(cutCell);
+        TextCheckCell delCell = new TextCheckCell(ctx);
+        delCell.setTextAndValueAndCheck("Delete original after transfer", delOn
+                ? "On: deleted only after the server confirms the send (chats stay untouched)"
+                : "Off: originals stay on this phone after the transfer", delOn, true, true);
+        delCell.setOnClickListener(v -> {
+            lp.edit().putBoolean("delete_original_after_sent", !delOn).apply();
+            rebuild();
+        });
+        opts.addView(delCell);
+        TextCheckCell testCell = new TextCheckCell(ctx);
+        testCell.setTextAndValueAndCheck("Test mode (50 MB)", testOn
+                ? "TEST MODE ACTIVE: videos of 50 MB or more are compressed to under 50 MB"
+                : "For your own small test files only", testOn, true, false);
+        testCell.setOnClickListener(v -> {
+            lp.edit().putLong("test_cap_bytes", testOn ? 0 : 50L * 1024 * 1024).apply();
+            rebuild();
+        });
+        opts.addView(testCell);
+        list.addView(opts);
+
+        // ---- Actions ----
+        list.addView(section("Actions"));
+        LinearLayout acts = whiteBox();
         if (JoinSplitRunner.scanning) {
-            list.addView(text("Scanning chats for split parts...", false, true));
+            LinearLayout p = padded();
+            p.addView(text("Scanning chats for split parts...", false, true));
+            acts.addView(p);
         } else if (JoinSplitRunner.running) {
-            list.addView(text(JoinSplitRunner.status, false, false));
+            LinearLayout p = padded();
+            p.addView(text(JoinSplitRunner.status, false, false));
             if (JoinSplitRunner.pct >= 0) {
                 android.widget.ProgressBar pb = new android.widget.ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal);
                 pb.setMax(100);
                 pb.setProgress(JoinSplitRunner.pct);
-                list.addView(pb, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, AndroidUtilities.dp(8)));
+                p.addView(pb, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, AndroidUtilities.dp(8)));
             }
-            list.addView(button("Cancel join", v -> JoinSplitRunner.cancel()));
+            p.addView(button("Cancel join", v -> JoinSplitRunner.cancel()));
+            acts.addView(p);
         } else {
-            list.addView(text("Combine the parts of a split video back into one MP4 on this phone (lossless, saved to Movies/Roidgram). The parts stay in the chat.", false, true));
-            list.addView(button("Find split videos and join", v -> startJoinFlow()));
+            TextSettingsCell joinCell = new TextSettingsCell(ctx);
+            joinCell.setTextAndValue("Join split videos", "Lossless, saved to Movies/Roidgram; parts stay in the chat", false);
+            joinCell.setOnClickListener(v -> startJoinFlow());
+            acts.addView(joinCell);
             if (!JoinSplitRunner.lastResult.isEmpty()) {
-                list.addView(text(JoinSplitRunner.lastResult, false, true));
+                LinearLayout p = padded();
+                p.addView(text(JoinSplitRunner.lastResult, false, true));
+                acts.addView(p);
             }
         }
+        list.addView(acts);
+
+        // ---- Transfers ----
+        list.addView(section("Transfers"));
         ArrayList<LockedTransferJob> jobs = LockedTransferStore.all();
         if (jobs.isEmpty()) {
-            list.addView(text("No locked transfers yet.", true, false));
-            list.addView(text("Forwarding messages from a chat with restricted saving creates a job here. A job survives app restarts and can be resumed without selecting again. Unrestricted chats keep using normal forwarding.", false, true));
+            LinearLayout emp = whiteBox();
+            LinearLayout p = padded();
+            p.addView(text("No locked transfers yet.", true, false));
+            p.addView(text("Forwarding messages from a chat with restricted saving creates a job here. A job survives app restarts and can be resumed without selecting again. Unrestricted chats keep using normal forwarding.", false, true));
+            emp.addView(p);
+            list.addView(emp);
             return;
         }
         for (LockedTransferJob j : jobs) {
-            list.addView(card(j));
+            LinearLayout box = whiteBox();
+            LinearLayout p = padded();
+            p.addView(card(j));
+            box.addView(p);
+            LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp2.bottomMargin = AndroidUtilities.dp(8);
+            list.addView(box, lp2);
         }
     }
 
@@ -195,10 +240,20 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
         if (curEndUs > 0) end.setText(fmtCut(curEndUs));
         box.addView(start);
         box.addView(end);
+        final android.widget.Switch exact = new android.widget.Switch(ctx);
+        exact.setText("Exact mode (re-encode, frame-accurate; Fast is lossless and snaps to keyframes)");
+        exact.setChecked(lp.getBoolean("cut_exact", false));
+        box.addView(exact);
         AlertDialog.Builder b = new AlertDialog.Builder(ctx);
         b.setTitle("Custom cut range");
         b.setView(box);
         b.setNegativeButton("Cancel", null);
+        if (curStartUs >= 0) {
+            b.setNeutralButton("Clear range", (d, w) -> {
+                lp.edit().putLong("cut_start_us", -1).putLong("cut_end_us", -1).apply();
+                rebuild();
+            });
+        }
         b.setPositiveButton("Save", (d, w) -> {
             long s = parseCut(start.getText().toString().trim());
             long e = end.getText().toString().trim().isEmpty() ? -1 : parseCut(end.getText().toString().trim());
@@ -206,7 +261,7 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
                 android.widget.Toast.makeText(ctx, "Enter a start like 0:42:10; the end must be after the start (or empty).", android.widget.Toast.LENGTH_LONG).show();
                 return;
             }
-            lp.edit().putLong("cut_start_us", s).putLong("cut_end_us", e).apply();
+            lp.edit().putLong("cut_start_us", s).putLong("cut_end_us", e).putBoolean("cut_exact", exact.isChecked()).apply();
             rebuild();
         });
         b.show();
