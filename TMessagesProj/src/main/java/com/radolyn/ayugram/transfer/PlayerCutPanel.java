@@ -20,6 +20,7 @@ import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.ui.Components.VideoTimelinePlayView;
+import org.telegram.ui.LaunchActivity;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -29,8 +30,9 @@ import java.io.OutputStream;
  * In-player scissors panel (v4.25): pick A and B precisely (typed h:mm:ss fields,
  * -/+1 frame and -/+1 s buttons, or "set at playhead"), cut Fast (lossless, keyframe
  * snap) or Exact (re-encode of just the range, Telegram HD defaults), save the result
- * to Movies/Roidgram, then Open/Share it. The original video is never touched and
- * nothing is uploaded automatically.
+ * to Movies/Roidgram, then Open/Share it or send it to a chat through the app's own
+ * share flow (v4.26). The original video is never touched and nothing is uploaded
+ * automatically - the send only happens after the user picks a chat.
  */
 public class PlayerCutPanel extends FrameLayout {
 
@@ -57,6 +59,7 @@ public class PlayerCutPanel extends FrameLayout {
     private TextView fastBtn;
     private TextView exactBtn;
     private TextView cutBtn;
+    private TextView sendBtn;
     private TextView cancelBtn;
     private TextView openBtn;
     private TextView shareBtn;
@@ -203,6 +206,7 @@ public class PlayerCutPanel extends FrameLayout {
         cancelBtn = chip("Cancel");
         cutBtn = chip("Cut");
         cutBtn.setTextColor(0xFF0A0A0A);
+        cutBtn.setBackgroundColor(ACCENT);
         LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(0, dp(42), 1f);
         cl.rightMargin = dp(8);
         actionRow.addView(cancelBtn, cl);
@@ -213,13 +217,19 @@ public class PlayerCutPanel extends FrameLayout {
         resultRow.setOrientation(LinearLayout.HORIZONTAL);
         openBtn = chip("Open");
         shareBtn = chip("Share");
+        sendBtn = chip("Send to chat");
+        sendBtn.setTextColor(0xFF0A0A0A);
+        sendBtn.setBackgroundColor(ACCENT);
         TextView doneBtn = chip("Done");
         LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(0, dp(42), 1f);
         rl.rightMargin = dp(8);
         LinearLayout.LayoutParams rl2 = new LinearLayout.LayoutParams(0, dp(42), 1f);
         rl2.rightMargin = dp(8);
+        LinearLayout.LayoutParams rl3 = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        rl3.rightMargin = dp(8);
         resultRow.addView(openBtn, rl);
         resultRow.addView(shareBtn, rl2);
+        resultRow.addView(sendBtn, rl3);
         resultRow.addView(doneBtn, new LinearLayout.LayoutParams(0, dp(42), 1f));
         resultRow.setVisibility(GONE);
         col.addView(resultRow);
@@ -228,6 +238,7 @@ public class PlayerCutPanel extends FrameLayout {
         doneBtn.setOnClickListener(v -> hidePanel());
         openBtn.setOnClickListener(v -> openResult(false));
         shareBtn.setOnClickListener(v -> openResult(true));
+        sendBtn.setOnClickListener(v -> sendToChat());
         cutBtn.setOnClickListener(v -> startCut());
         setVisibility(GONE);
     }
@@ -565,6 +576,26 @@ public class PlayerCutPanel extends FrameLayout {
         cutBtn.setEnabled(on);
         cutBtn.setAlpha(on ? 1f : 0.5f);
         cancelBtn.setEnabled(on);
+    }
+
+    /** v4.26: hand the cut file to Roidgram's own share flow - its chat picker opens
+     *  and the video sends only after the user picks a chat (standard send pipeline;
+     *  the app's >2 GB hook still applies for oversized cuts). */
+    private void sendToChat() {
+        if (resultUri == null) {
+            return;
+        }
+        try {
+            Intent i = new Intent(getContext(), LaunchActivity.class);
+            i.setAction(Intent.ACTION_SEND);
+            i.setType("video/mp4");
+            i.putExtra(Intent.EXTRA_STREAM, resultUri);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            getContext().startActivity(i);
+        } catch (Throwable t) {
+            FileLog.e(t);
+            toast("Could not open the chat picker.");
+        }
     }
 
     private void openResult(boolean share) {
