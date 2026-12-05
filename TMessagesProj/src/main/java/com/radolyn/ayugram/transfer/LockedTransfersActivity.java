@@ -122,7 +122,7 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
                 + (cutExact
                 ? " (Exact: only the range is re-encoded - hits your times to the frame, about as slow as the range is long)"
                 : " (Fast: lossless, snaps to the nearest keyframes - the job log shows the snapped times before the upload)")
-                + ". If the cut piece is still over the limit, the rule above applies to the cut piece."), false, true));
+                + ". If the cut piece is still over the limit, the rule above applies to the cut piece.", false, true));
         list.addView(button(cutStartUs < 0 ? "Set a range..." : "Change the range...", v -> showCutRangeDialog(lp, cutStartUs, cutEndUs)));
         if (cutStartUs >= 0) {
             list.addView(button(cutExact ? "Mode: Exact (re-encode) - tap for Fast" : "Mode: Fast (lossless) - tap for Exact", v -> {
