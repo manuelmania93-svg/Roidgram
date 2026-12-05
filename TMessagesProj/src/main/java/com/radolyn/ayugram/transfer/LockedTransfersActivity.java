@@ -10,6 +10,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.UserConfig;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
@@ -192,6 +193,10 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
             p.addView(button("Cancel join", v -> JoinSplitRunner.cancel()));
             acts.addView(p);
         } else {
+            TextSettingsCell projCell = new TextSettingsCell(ctx);
+            projCell.setTextAndValue("New transfer project", "Pick videos from one chat and send them all to another, locked or not", false);
+            projCell.setOnClickListener(v -> startProjectFlow());
+            acts.addView(projCell);
             TextSettingsCell joinCell = new TextSettingsCell(ctx);
             joinCell.setTextAndValue("Join split videos", "Lossless, saved to Movies/Roidgram; parts stay in the chat", false);
             joinCell.setOnClickListener(v -> startJoinFlow());
@@ -204,27 +209,46 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
         }
         list.addView(acts);
 
-        // ---- Transfers ----
-        list.addView(section("Transfers"));
+        // ---- Projects (v4.27) then classic Transfers ----
         ArrayList<LockedTransferJob> jobs = LockedTransferStore.all();
-        if (jobs.isEmpty()) {
+        ArrayList<LockedTransferJob> projects = new ArrayList<>();
+        ArrayList<LockedTransferJob> classic = new ArrayList<>();
+        for (LockedTransferJob j : jobs) {
+            if (j.project) {
+                projects.add(j);
+            } else {
+                classic.add(j);
+            }
+        }
+        if (!projects.isEmpty()) {
+            list.addView(section("Projects"));
+            for (LockedTransferJob j : projects) {
+                addJobCard(j);
+            }
+        }
+        list.addView(section("Transfers"));
+        if (classic.isEmpty()) {
             LinearLayout emp = whiteBox();
             LinearLayout p = padded();
-            p.addView(text("No locked transfers yet.", true, false));
-            p.addView(text("Forwarding messages from a chat with restricted saving creates a job here. A job survives app restarts and can be resumed without selecting again. Unrestricted chats keep using normal forwarding.", false, true));
+            p.addView(text(projects.isEmpty() ? "No locked transfers yet." : "No classic transfers.", true, false));
+            p.addView(text("Forwarding messages from a chat with restricted saving creates a job here. A job survives app restarts and can be resumed without selecting again. Unrestricted chats keep using normal forwarding. Use New transfer project above to pick videos yourself.", false, true));
             emp.addView(p);
             list.addView(emp);
             return;
         }
-        for (LockedTransferJob j : jobs) {
-            LinearLayout box = whiteBox();
-            LinearLayout p = padded();
-            p.addView(card(j));
-            box.addView(p);
-            LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            lp2.bottomMargin = AndroidUtilities.dp(8);
-            list.addView(box, lp2);
+        for (LockedTransferJob j : classic) {
+            addJobCard(j);
         }
+    }
+
+    private void addJobCard(LockedTransferJob j) {
+        LinearLayout box = whiteBox();
+        LinearLayout p = padded();
+        p.addView(card(j));
+        box.addView(p);
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp2.bottomMargin = AndroidUtilities.dp(8);
+        list.addView(box, lp2);
     }
 
     private void showCutRangeDialog(android.content.SharedPreferences lp, long curStartUs, long curEndUs) {
@@ -287,6 +311,132 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
     private static String fmtCut(long us) {
         long s = Math.max(0, us / 1_000_000L);
         return (s / 3600) + ":" + String.format("%02d:%02d", (s / 60) % 60, s % 60);
+    }
+
+    // ---- Transfer project wizard (v4.27) ----
+
+    private interface ChatPicked {
+        void picked(TransferProjectCreator.ChatEntry chat);
+    }
+
+    private void startProjectFlow() {
+        final int account = UserConfig.selectedAccount;
+        ArrayList<TransferProjectCreator.ChatEntry> chats = TransferProjectCreator.fetchDialogs(account);
+        if (chats.isEmpty()) {
+            android.widget.Toast.makeText(ctx, "No chats found yet. Open the chat list once, then try again.", android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        pickChat("New project: transfer FROM which chat?", chats, src -> loadProjectVideos(account, src, chats));
+    }
+
+    private void pickChat(String title, ArrayList<TransferProjectCreator.ChatEntry> chats, ChatPicked cb) {
+        String[] names = new String[chats.size()];
+        for (int i = 0; i < chats.size(); i++) {
+            names[i] = chats.get(i).title;
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx);
+        b.setTitle(title);
+        b.setItems(names, (d, which) -> cb.picked(chats.get(which)));
+        b.setNegativeButton("Cancel", null);
+        showDialog(b.create());
+    }
+
+    private void loadProjectVideos(final int account, final TransferProjectCreator.ChatEntry src, final ArrayList<TransferProjectCreator.ChatEntry> chats) {
+        final AlertDialog dlg;
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx);
+        b.setTitle(src.title);
+        b.setMessage("Loading videos... (0)");
+        b.setNegativeButton("Cancel", null);
+        dlg = b.create();
+        showDialog(dlg);
+        TransferProjectCreator.fetchVideos(account, src.id, new TransferProjectCreator.VideosCallback() {
+            @Override
+            public void page(int loadedSoFar) {
+                if (dlg.isShowing()) {
+                    dlg.setMessage("Loading videos... (" + loadedSoFar + ")");
+                }
+            }
+
+            @Override
+            public void done(ArrayList<MessageObject> videos, String error) {
+                if (dlg.isShowing()) {
+                    dlg.dismiss();
+                }
+                if (error != null) {
+                    AlertDialog.Builder e = new AlertDialog.Builder(ctx);
+                    e.setTitle("Could not load the videos");
+                    e.setMessage(error + "\n\nNothing was sent. You can try again; the search is paged, so very large chats just take a moment.");
+                    e.setPositiveButton("OK", null);
+                    showDialog(e.create());
+                    return;
+                }
+                if (videos == null || videos.isEmpty()) {
+                    AlertDialog.Builder e = new AlertDialog.Builder(ctx);
+                    e.setTitle(src.title);
+                    e.setMessage("No videos found in this chat.");
+                    e.setPositiveButton("OK", null);
+                    showDialog(e.create());
+                    return;
+                }
+                pickProjectVideos(account, src, videos, chats);
+            }
+        });
+    }
+
+    private void pickProjectVideos(final int account, final TransferProjectCreator.ChatEntry src, final ArrayList<MessageObject> videos, final ArrayList<TransferProjectCreator.ChatEntry> chats) {
+        final String[] names = new String[videos.size()];
+        final boolean[] checked = new boolean[videos.size()];
+        for (int i = 0; i < videos.size(); i++) {
+            MessageObject m = videos.get(i);
+            String fn = m.getFileName();
+            if (fn == null || fn.isEmpty()) {
+                fn = "video #" + m.getId();
+            }
+            names[i] = fn + "  (" + m.getSize() / 1048576 + " MB)";
+            checked[i] = true;
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx);
+        b.setTitle(src.title + ": " + videos.size() + " videos");
+        b.setMultiChoiceItems(names, checked, (d, which, isChecked) -> checked[which] = isChecked);
+        b.setNegativeButton("Cancel", null);
+        b.setPositiveButton("Next", (d, w) -> {
+            final ArrayList<MessageObject> selected = new ArrayList<>();
+            for (int i = 0; i < videos.size(); i++) {
+                if (checked[i]) {
+                    selected.add(videos.get(i));
+                }
+            }
+            if (selected.isEmpty()) {
+                android.widget.Toast.makeText(ctx, "No videos selected.", android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
+            pickChat("Send " + selected.size() + " videos TO which chat?", chats, dst -> confirmProject(account, src, dst, selected));
+        });
+        showDialog(b.create());
+    }
+
+    private void confirmProject(final int account, final TransferProjectCreator.ChatEntry src, final TransferProjectCreator.ChatEntry dst, final ArrayList<MessageObject> selected) {
+        long totalMb = 0;
+        for (MessageObject m : selected) {
+            totalMb += m.getSize() / 1048576;
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx);
+        b.setTitle("Start transfer project?");
+        b.setMessage(selected.size() + " videos (" + totalMb + " MB)\nFrom: " + src.title + "\nTo: " + dst.title + "\n\nThe project appears under Projects and survives app restarts. Nothing is deleted from the source chat.");
+        b.setNegativeButton("Cancel", null);
+        b.setPositiveButton("Start", (d, w) -> {
+            boolean nameCapOn = ctx.getSharedPreferences("locked_transfer", 0).getBoolean("caption_file_name", false);
+            LockedTransferJob j = LockedTransferRunner.enqueue(account, src.id, dst.id, 0, !nameCapOn, true, src.title + " > " + dst.title, selected);
+            j.project = true;
+            LockedTransferStore.changed();
+            rebuild();
+            if (!LockedTransferRunner.isRunning()) {
+                LockedTransferRunner.start(j, null);
+            } else {
+                android.widget.Toast.makeText(ctx, "Project saved; it starts after the current transfer.", android.widget.Toast.LENGTH_LONG).show();
+            }
+        });
+        showDialog(b.create());
     }
 
     private void startJoinFlow() {

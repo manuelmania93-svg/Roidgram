@@ -84,6 +84,7 @@ public class LockedTransferStore {
                 j.targetHash = o.optLong("targetHash");
                 j.hideCaption = o.optBoolean("hideCaption");
                 j.notify = o.optBoolean("notify", true);
+                j.project = o.optBoolean("project");
                 j.title = o.optString("title", "");
                 j.createdAt = o.optLong("created");
                 j.lastError = o.optString("error", null);
@@ -127,6 +128,7 @@ public class LockedTransferStore {
                 o.put("targetHash", j.targetHash);
                 o.put("hideCaption", j.hideCaption);
                 o.put("notify", j.notify);
+                o.put("project", j.project);
                 o.put("title", j.title);
                 o.put("created", j.createdAt);
                 if (j.lastError != null) {

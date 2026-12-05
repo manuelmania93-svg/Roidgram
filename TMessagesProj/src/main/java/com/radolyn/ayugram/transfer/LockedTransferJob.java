@@ -22,6 +22,8 @@ public class LockedTransferJob {
     public long targetHash;
     public boolean hideCaption;
     public boolean notify;
+    /** v4.27: created through the transfer-project wizard; shown in the Projects section. */
+    public boolean project;
     public String title = "";
     public long createdAt;
     public String lastError;
