@@ -21,6 +21,7 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
 import org.telegram.messenger.ApiCredentials;
+import org.telegram.messenger.MyTelegramClient;
 
 import tw.nekomimi.nekogram.NekoXConfig;
 import tw.nekomimi.nekogram.helpers.AppRestartHelper;
@@ -84,6 +85,41 @@ public class ApiSetupActivity extends Activity {
         title.setTextSize(22);
         root.addView(title);
 
+
+        // Optional shortcut: log in at my.telegram.org with phone + code and read (or create)
+        // the user's own api_id/api_hash. Fills the two fields below; the user still presses Save.
+        TextView autoTitle = new TextView(this);
+        autoTitle.setText("Get them automatically (optional)");
+        autoTitle.setTextSize(16);
+        autoTitle.setPadding(0, dp(12), 0, 0);
+        root.addView(autoTitle);
+        EditText phoneField = new EditText(this);
+        phoneField.setHint("Phone number with country code, e.g. +43...");
+        phoneField.setContentDescription("phone");
+        phoneField.setInputType(InputType.TYPE_CLASS_PHONE);
+        root.addView(phoneField, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        Button sendCode = new Button(this);
+        sendCode.setText("Send code to my Telegram app");
+        root.addView(sendCode, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        EditText codeField = new EditText(this);
+        codeField.setHint("Code from Telegram");
+        codeField.setContentDescription("code");
+        codeField.setInputType(InputType.TYPE_CLASS_TEXT);
+        codeField.setVisibility(View.GONE);
+        root.addView(codeField, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        Button fetch = new Button(this);
+        fetch.setText("Fetch api_id and api_hash");
+        fetch.setVisibility(View.GONE);
+        root.addView(fetch, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView autoStatus = new TextView(this);
+        autoStatus.setPadding(0, dp(4), 0, dp(8));
+        root.addView(autoStatus);
+        final MyTelegramClient web = new MyTelegramClient();
+
         EditText apiId = new EditText(this);
         apiId.setHint("api_id");
         apiId.setContentDescription("api_id");
@@ -118,6 +154,68 @@ public class ApiSetupActivity extends Activity {
         info.setTextSize(15);
         info.setPadding(0, dp(12), 0, dp(16));
         root.addView(info);
+
+
+        sendCode.setOnClickListener(v -> {
+            String phone = phoneField.getText().toString().trim();
+            if (phone.length() < 6) {
+                autoStatus.setText("Enter your phone number with country code.");
+                return;
+            }
+            sendCode.setEnabled(false);
+            autoStatus.setText("Asking Telegram to send a code...");
+            new Thread(() -> {
+                String result = null;
+                try {
+                    web.sendCode(phone);
+                } catch (MyTelegramClient.Failure f) {
+                    result = f.getMessage();
+                }
+                final String err = result;
+                runOnUiThread(() -> {
+                    sendCode.setEnabled(true);
+                    if (err != null) {
+                        autoStatus.setText(err);
+                    } else {
+                        autoStatus.setText("Code sent. Open your Telegram app, copy the code, and enter it here.");
+                        codeField.setVisibility(View.VISIBLE);
+                        fetch.setVisibility(View.VISIBLE);
+                    }
+                });
+            }).start();
+        });
+        fetch.setOnClickListener(v -> {
+            String phone = phoneField.getText().toString().trim();
+            String code = codeField.getText().toString().trim();
+            if (code.isEmpty()) {
+                autoStatus.setText("Enter the code first.");
+                return;
+            }
+            fetch.setEnabled(false);
+            autoStatus.setText("Reading your API credentials...");
+            new Thread(() -> {
+                MyTelegramClient.Credentials creds = null;
+                String result = null;
+                try {
+                    creds = web.fetch(phone, code);
+                } catch (MyTelegramClient.Failure f) {
+                    result = f.getMessage();
+                }
+                final MyTelegramClient.Credentials got = creds;
+                final String err = result;
+                runOnUiThread(() -> {
+                    fetch.setEnabled(true);
+                    if (got != null) {
+                        apiId.setText(String.valueOf(got.apiId));
+                        apiHash.setText(got.apiHash);
+                        codeField.setText("");
+                        autoStatus.setText("Done. Check the two fields below and press Save and continue.");
+                    } else {
+                        autoStatus.setText(err);
+                    }
+                });
+            }).start();
+        });
 
         save.setOnClickListener(v -> {
             String idText = apiId.getText().toString().trim();

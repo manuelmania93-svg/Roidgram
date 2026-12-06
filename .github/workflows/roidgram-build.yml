@@ -52,7 +52,7 @@ jobs:
           printf 'ROIDGRAM_KEYSTORE_PASSWORD=%s\n' "$ROIDGRAM_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
           printf 'ROIDGRAM_KEY_ALIAS=%s\n' "$ROIDGRAM_KEY_ALIAS" >> "$GITHUB_ENV"
       - name: Unit tests (selection planner)
-        run: ./gradlew TMessagesProj:testNormalStagingUnitTest --tests 'org.telegram.ui.SelectBetweenPlannerTest'
+        run: ./gradlew TMessagesProj:testNormalStagingUnitTest --tests 'org.telegram.ui.SelectBetweenPlannerTest' --tests 'org.telegram.messenger.MyTelegramClientTest'
       # versionCode is stamped from the run number so every published build is strictly
       # newer than the last - the in-app updater compares versionCode, not versionName.
       - name: Build (staging, stable-signed)
@@ -148,6 +148,6 @@ jobs:
           path: apk
       - name: Gate and publish
         run: |
-          APK=$(find apk -name '*arm64*.apk' | head -1)
+          APK=$(find apk -name '*universal*.apk' | head -1)
           test -n "$APK"
           bash .github/scripts/publish-release.sh "$APK"
