@@ -395,7 +395,8 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
             names[i] = fn + "  (" + m.getSize() / 1048576 + " MB)";
             checked[i] = true;
         }
-        AlertDialog.Builder b = new AlertDialog.Builder(ctx);
+        // android.app.AlertDialog: Telegram's own AlertDialog.Builder has no multi-choice API.
+        android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(ctx);
         b.setTitle(src.title + ": " + videos.size() + " videos");
         b.setMultiChoiceItems(names, checked, (d, which, isChecked) -> checked[which] = isChecked);
         b.setNegativeButton("Cancel", null);
@@ -412,7 +413,7 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
             }
             pickChat("Send " + selected.size() + " videos TO which chat?", chats, dst -> confirmProject(account, src, dst, selected));
         });
-        showDialog(b.create());
+        b.show();
     }
 
     private void confirmProject(final int account, final TransferProjectCreator.ChatEntry src, final TransferProjectCreator.ChatEntry dst, final ArrayList<MessageObject> selected) {
