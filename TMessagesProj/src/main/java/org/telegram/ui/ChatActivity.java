@@ -1908,6 +1908,7 @@ public class ChatActivity extends BaseFragment implements
     private final static int view_as_topics = 59;
 
     private final static int search = 40;
+    private final static int compress_topic = 6201;
 
     private final static int topic_close = 60;
     private final static int open_forum = 61;
@@ -4537,6 +4538,9 @@ public class ChatActivity extends BaseFragment implements
                     getSendMessagesHelper().sendMessage(SendMessagesHelper.SendMessageParams.of("/settings", dialog_id, null, null, null, false, null, null, null, true, 0, 0, null, false));
                 } else if (id == search) {
                     openSearchWithText(isSupportedTags() ? "" : null);
+                } else if (id == compress_topic) {
+                    String cTitle = currentChat != null ? currentChat.title : (currentUser != null ? ContactsController.formatName(currentUser) : "this chat");
+                    com.radolyn.ayugram.transfer.TransferProjectCreator.startCompressFlow(getParentActivity(), currentAccount, dialog_id, getThreadId(), cTitle);
                 } else if (id == translate) {
                     getMessagesController().getTranslateController().setHideTranslateDialog(getDialogId(), false, true);
                     if (!getMessagesController().getTranslateController().toggleTranslatingDialog(getDialogId(), true)) {
@@ -5047,6 +5051,8 @@ public class ChatActivity extends BaseFragment implements
             if (searchItem != null) {
                 headerItem.lazilyAddSubItem(search, R.drawable.msg_search, LocaleController.getString(R.string.Search));
             }
+            // v4.29: compress the oversized videos of this chat/topic into itself (Roidgram)
+            headerItem.lazilyAddSubItem(compress_topic, R.drawable.msg_video, getThreadId() != 0 ? "Compress oversized videos in this topic" : "Compress oversized videos in this chat");
             boolean allowShowPinned;
             if (currentChat != null) {
                 allowShowPinned = ChatObject.canUserDoAction(currentChat, ChatObject.ACTION_PIN) || ChatObject.isChannel(currentChat);

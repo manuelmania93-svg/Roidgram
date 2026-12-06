@@ -67,21 +67,30 @@ public class TransferProjectCreator {
      * Progress goes to VideosCallback.page, the full list (or an error) to done.
      */
     public static void fetchVideos(int account, long dialogId, VideosCallback cb) {
-        fetchVideosPage(account, dialogId, 0, new ArrayList<>(), cb);
+        fetchVideos(account, dialogId, 0, cb);
     }
 
-    private static void fetchVideosPage(int account, long dialogId, int offsetId, ArrayList<MessageObject> acc, VideosCallback cb) {
+    /** v4.29: same as fetchVideos, but limited to one forum topic (topMsgId 0 = whole chat). */
+    public static void fetchVideos(int account, long dialogId, long topMsgId, VideosCallback cb) {
+        fetchVideosPage(account, dialogId, topMsgId, 0, new ArrayList<>(), cb);
+    }
+
+    private static void fetchVideosPage(int account, long dialogId, long topMsgId, int offsetId, ArrayList<MessageObject> acc, VideosCallback cb) {
         TLRPC.TL_messages_search req = new TLRPC.TL_messages_search();
         req.peer = MessagesController.getInstance(account).getInputPeer(dialogId);
         req.q = "";
         req.filter = new TLRPC.TL_inputMessagesFilterVideo();
+        if (topMsgId != 0) {
+            req.top_msg_id = (int) topMsgId;
+            req.flags |= 2;
+        }
         req.limit = 100;
         req.offset_id = offsetId;
         ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
             if (error != null) {
                 if (error.text != null && error.text.startsWith("FLOOD_WAIT_")) {
                     int wait = Math.max(1, Utilities.parseInt(error.text.substring("FLOOD_WAIT_".length())));
-                    AndroidUtilities.runOnUIThread(() -> fetchVideosPage(account, dialogId, offsetId, acc, cb), (wait + 1) * 1000L);
+                    AndroidUtilities.runOnUIThread(() -> fetchVideosPage(account, dialogId, topMsgId, offsetId, acc, cb), (wait + 1) * 1000L);
                     return;
                 }
                 cb.done(null, error.text);
@@ -108,7 +117,7 @@ public class TransferProjectCreator {
             cb.page(acc.size());
             boolean more = !res.messages.isEmpty() && lastId != 0 && acc.size() < res.count && res.messages.size() >= req.limit;
             if (more) {
-                fetchVideosPage(account, dialogId, lastId, acc, cb);
+                fetchVideosPage(account, dialogId, topMsgId, lastId, acc, cb);
             } else {
                 // Search returns newest first; the transfer should send oldest first.
                 ArrayList<MessageObject> out = new ArrayList<>();
@@ -118,5 +127,81 @@ public class TransferProjectCreator {
                 cb.done(out, null);
             }
         }));
+    }
+
+    /**
+     * v4.29: "compress oversized videos of this chat/topic" flow, shared by the chat
+     * menu entry and the Locked transfers screen. Lists the videos, keeps only the ones
+     * over the upload limit, confirms, then enqueues a project from the chat into ITSELF
+     * (same topic). The existing transfer pipeline compresses (or splits, per the user's
+     * Locked transfers settings) and re-uploads each video as a new upload; originals in
+     * the chat are never touched, smaller videos are skipped.
+     */
+    public static void startCompressFlow(final android.content.Context ctx, final int account, final long dialogId, final long threadId, final String chatTitle) {
+        final android.app.AlertDialog dlg;
+        android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(ctx);
+        b.setTitle(chatTitle);
+        b.setMessage("Loading videos... (0)");
+        b.setNegativeButton("Cancel", null);
+        dlg = b.create();
+        dlg.show();
+        fetchVideos(account, dialogId, threadId, new VideosCallback() {
+            @Override
+            public void page(int loadedSoFar) {
+                if (dlg.isShowing()) {
+                    dlg.setMessage("Loading videos... (" + loadedSoFar + ")");
+                }
+            }
+
+            @Override
+            public void done(ArrayList<MessageObject> videos, String error) {
+                if (dlg.isShowing()) {
+                    dlg.dismiss();
+                }
+                if (error != null) {
+                    android.app.AlertDialog.Builder e = new android.app.AlertDialog.Builder(ctx);
+                    e.setTitle("Could not load the videos");
+                    e.setMessage(error + "\n\nNothing was sent.");
+                    e.setPositiveButton("OK", null);
+                    e.show();
+                    return;
+                }
+                long limit = com.radolyn.ayugram.AyuForward.uploadLimitFor(account);
+                final ArrayList<MessageObject> oversized = new ArrayList<>();
+                long totalBytes = 0;
+                if (videos != null) {
+                    for (MessageObject m : videos) {
+                        if (m.getSize() >= limit) {
+                            oversized.add(m);
+                            totalBytes += m.getSize();
+                        }
+                    }
+                }
+                if (oversized.isEmpty()) {
+                    android.app.AlertDialog.Builder e = new android.app.AlertDialog.Builder(ctx);
+                    e.setTitle(chatTitle);
+                    e.setMessage("No videos over the upload limit (" + (limit >> 30) + " GB) here. Smaller videos are skipped.");
+                    e.setPositiveButton("OK", null);
+                    e.show();
+                    return;
+                }
+                android.app.AlertDialog.Builder c = new android.app.AlertDialog.Builder(ctx);
+                c.setTitle("Compress " + oversized.size() + " oversized videos?");
+                c.setMessage("From: " + chatTitle + (threadId != 0 ? " (this topic)" : "") + "\nTotal: " + (totalBytes >> 30) + " GB\n\nEach is compressed (or split, per your Locked transfers settings) and re-uploaded here as a new upload. Originals stay untouched. Smaller videos are skipped. The job appears under Projects and survives app restarts.");
+                c.setNegativeButton("Cancel", null);
+                c.setPositiveButton("Start", (d, w) -> {
+                    boolean nameCapOn = ctx.getSharedPreferences("locked_transfer", 0).getBoolean("caption_file_name", false);
+                    LockedTransferJob j = LockedTransferRunner.enqueue(account, dialogId, dialogId, (int) threadId, !nameCapOn, true, "Compress: " + chatTitle, oversized);
+                    j.project = true;
+                    LockedTransferStore.changed();
+                    if (!LockedTransferRunner.isRunning()) {
+                        LockedTransferRunner.start(j, null);
+                    } else {
+                        android.widget.Toast.makeText(ctx, "Project saved; it starts after the current transfer.", android.widget.Toast.LENGTH_LONG).show();
+                    }
+                });
+                c.show();
+            }
+        });
     }
 }

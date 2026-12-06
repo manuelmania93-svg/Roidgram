@@ -197,6 +197,18 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
             projCell.setTextAndValue("New transfer project", "Pick videos from one chat and send them all to another, locked or not", false);
             projCell.setOnClickListener(v -> startProjectFlow());
             acts.addView(projCell);
+            TextSettingsCell compCell = new TextSettingsCell(ctx);
+            compCell.setTextAndValue("Compress oversized videos in a chat", "Videos over the upload limit are compressed and re-uploaded into the same chat; originals stay", false);
+            compCell.setOnClickListener(v -> {
+                final int account = UserConfig.selectedAccount;
+                ArrayList<TransferProjectCreator.ChatEntry> chats = TransferProjectCreator.fetchDialogs(account);
+                if (chats.isEmpty()) {
+                    android.widget.Toast.makeText(ctx, "No chats found yet. Open the chat list once, then try again.", android.widget.Toast.LENGTH_LONG).show();
+                    return;
+                }
+                pickChat("Compress oversized videos in which chat?", chats, c -> TransferProjectCreator.startCompressFlow(ctx, account, c.id, 0, c.title));
+            });
+            acts.addView(compCell);
             TextSettingsCell joinCell = new TextSettingsCell(ctx);
             joinCell.setTextAndValue("Join split videos", "Lossless, saved to Movies/Roidgram; parts stay in the chat", false);
             joinCell.setOnClickListener(v -> startJoinFlow());
