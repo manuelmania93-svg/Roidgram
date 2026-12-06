@@ -539,6 +539,146 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     private ActionBarMenuItem optionsItem;
     private ActionBarMenuItem speedItem;
     public static boolean switchingTheme;
+    private int chatStatsPolls;
+
+    private void showChatStats() {
+        final MessagesController mc = getMessagesController();
+        boolean more = false;
+        if (!mc.isDialogsEndReached(0)) { mc.loadDialogs(0, -1, 100, false); more = true; }
+        if (!mc.isDialogsEndReached(1)) { mc.loadDialogs(1, -1, 100, false); more = true; }
+        if (more && chatStatsPolls < 90) {
+            chatStatsPolls++;
+            if (getParentActivity() != null) {
+                android.widget.Toast.makeText(getParentActivity(), "Loading all chats... " + mc.getAllDialogs().size(), android.widget.Toast.LENGTH_SHORT).show();
+            }
+            AndroidUtilities.runOnUIThread(this::showChatStats, 1200);
+            return;
+        }
+        chatStatsPolls = 0;
+        final java.util.LinkedHashMap<String, ArrayList<Long>> cat = new java.util.LinkedHashMap<>();
+        final String[] keys = {"Public channels", "Private channels", "Public groups", "Private groups", "Private chats", "Bots", "Secret chats", "In archive", "Not a member any more"};
+        for (String k : keys) cat.put(k, new ArrayList<>());
+        int unknown = 0;
+        for (TLRPC.Dialog d : new ArrayList<>(mc.getAllDialogs())) {
+            if (d == null || d instanceof TLRPC.TL_dialogFolder) continue;
+            long id = d.id;
+            if (d.folder_id == 1) cat.get("In archive").add(id);
+            if (DialogObject.isEncryptedDialog(id)) { cat.get("Secret chats").add(id); continue; }
+            if (id > 0) {
+                TLRPC.User u = mc.getUser(id);
+                if (u == null) { unknown++; continue; }
+                if (UserObject.isUserSelf(u) || UserObject.isReplyUser(u)) continue;
+                cat.get(u.bot ? "Bots" : "Private chats").add(id);
+            } else {
+                TLRPC.Chat c = mc.getChat(-id);
+                if (c == null) { unknown++; continue; }
+                boolean channel = ChatObject.isChannel(c) && !c.megagroup;
+                if (ChatObject.isNotInChat(c)) {
+                    cat.get("Not a member any more").add(id);
+                    continue;
+                }
+                boolean pub = !TextUtils.isEmpty(ChatObject.getPublicUsername(c));
+                cat.get(channel ? (pub ? "Public channels" : "Private channels") : (pub ? "Public groups" : "Private groups")).add(id);
+            }
+        }
+        if (getParentActivity() == null) return;
+        final android.content.Context ctx = getParentActivity();
+        int member = 0;
+        for (String k : keys) if (!k.equals("In archive") && !k.equals("Not a member any more")) member += cat.get(k).size();
+        final int totalMember = member;
+        final int unknownFinal = unknown;
+        final int sheetHeight = (int) (AndroidUtilities.displaySize.y * 0.78f);
+        final LinearLayout root = new LinearLayout(ctx);
+        root.setOrientation(LinearLayout.VERTICAL);
+        final android.widget.ScrollView scroll = new android.widget.ScrollView(ctx);
+        root.addView(scroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f));
+        root.setLayoutParams(new android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, sheetHeight));
+        BottomSheet.Builder sheet = new BottomSheet.Builder(ctx);
+        sheet.setApplyBottomPadding(false);
+        sheet.setCustomView(root);
+        final BottomSheet bs = sheet.create();
+        final Runnable[] showHome = new Runnable[1];
+        showHome[0] = () -> {
+            LinearLayout content = new LinearLayout(ctx);
+            content.setOrientation(LinearLayout.VERTICAL);
+            content.setPadding(AndroidUtilities.dp(16), AndroidUtilities.dp(18), AndroidUtilities.dp(16), AndroidUtilities.dp(22));
+            content.addView(chatStatsText(ctx, "TeleMap", 20, true, Theme.key_dialogTextBlack), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+            content.addView(chatStatsText(ctx, totalMember + " chats you are a member of. Tap a category to see the chats.", 14, false, Theme.key_dialogTextGray2), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 12));
+            LinearLayout rowL = null;
+            for (int idx = 0; idx < keys.length; idx++) {
+                final String k = keys[idx];
+                final int n = cat.get(k).size();
+                if (n == 0 && (k.equals("Secret chats") || k.equals("Not a member any more"))) continue;
+                if (rowL == null || rowL.getChildCount() == 2) {
+                    rowL = new LinearLayout(ctx);
+                    rowL.setOrientation(LinearLayout.HORIZONTAL);
+                    content.addView(rowL, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+                }
+                LinearLayout tile = new LinearLayout(ctx);
+                tile.setOrientation(LinearLayout.VERTICAL);
+                tile.setPadding(AndroidUtilities.dp(14), AndroidUtilities.dp(12), AndroidUtilities.dp(14), AndroidUtilities.dp(12));
+                tile.setBackground(Theme.createRoundRectDrawable(AndroidUtilities.dp(14), Theme.multAlpha(Theme.getColor(Theme.key_featuredStickers_addButton), 0.14f)));
+                tile.addView(chatStatsText(ctx, String.valueOf(n), 28, true, Theme.key_featuredStickers_addButton), LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+                tile.addView(chatStatsText(ctx, k, 14, false, Theme.key_dialogTextBlack), LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+                tile.setOnClickListener(v -> {
+                    LinearLayout list = new LinearLayout(ctx);
+                    list.setOrientation(LinearLayout.VERTICAL);
+                    list.setPadding(AndroidUtilities.dp(16), AndroidUtilities.dp(14), AndroidUtilities.dp(16), AndroidUtilities.dp(22));
+                    TextView back = chatStatsText(ctx, "\u2190  " + k + " (" + n + ")", 18, true, Theme.key_dialogTextBlack);
+                    back.setPadding(0, AndroidUtilities.dp(6), 0, AndroidUtilities.dp(12));
+                    back.setOnClickListener(vv -> { scroll.removeAllViews(); showHome[0].run(); });
+                    list.addView(back, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+                    for (final Long did : cat.get(k)) {
+                        String name; String info = null;
+                        if (did > 0) {
+                            TLRPC.User u = mc.getUser(did);
+                            name = u != null ? UserObject.getUserName(u) : String.valueOf(did);
+                            if (u != null && !TextUtils.isEmpty(UserObject.getPublicUsername(u))) info = "@" + UserObject.getPublicUsername(u);
+                        } else if (DialogObject.isEncryptedDialog(did)) {
+                            name = "Secret chat " + did;
+                        } else {
+                            TLRPC.Chat c = mc.getChat(-did);
+                            name = c != null ? c.title : String.valueOf(did);
+                            if (c != null && !TextUtils.isEmpty(ChatObject.getPublicUsername(c))) info = "@" + ChatObject.getPublicUsername(c);
+                        }
+                        LinearLayout item = new LinearLayout(ctx);
+                        item.setOrientation(LinearLayout.VERTICAL);
+                        item.setPadding(0, AndroidUtilities.dp(9), 0, AndroidUtilities.dp(9));
+                        item.addView(chatStatsText(ctx, name == null ? "?" : name, 16, false, Theme.key_dialogTextBlack), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+                        if (info != null) item.addView(chatStatsText(ctx, info, 13, false, Theme.key_dialogTextGray2), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+                        item.setOnClickListener(vv -> {
+                            if (DialogObject.isEncryptedDialog(did)) return;
+                            Bundle args = new Bundle();
+                            if (did > 0) args.putLong("user_id", did); else args.putLong("chat_id", -did);
+                            bs.dismiss();
+                            presentFragment(new ChatActivity(args));
+                        });
+                        list.addView(item, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+                    }
+                    scroll.removeAllViews();
+                    scroll.addView(list);
+                    scroll.scrollTo(0, 0);
+                });
+                rowL.addView(tile, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, rowL.getChildCount() == 0 ? 0 : 8, 0, 0, 0));
+            }
+            if (unknownFinal > 0) {
+                content.addView(chatStatsText(ctx, unknownFinal + " chats could not be read yet.", 13, false, Theme.key_dialogTextGray2), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 0));
+            }
+            scroll.addView(content);
+        };
+        showHome[0].run();
+        showDialog(bs);
+    }
+
+    private TextView chatStatsText(android.content.Context ctx, String text, int sp, boolean bold, int colorKey) {
+        TextView t = new TextView(ctx);
+        t.setText(text);
+        t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, sp);
+        if (bold) t.setTypeface(AndroidUtilities.bold());
+        t.setTextColor(Theme.getColor(colorKey));
+        return t;
+    }
+
     private ActionBarMenuItem doneItem;
     private ProxyDrawable proxyDrawable;
     private ActionBarMenuSubItem proxyMenuSubItem;
@@ -3430,6 +3570,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         fragmentSearchField.setPivotX(0);
         fragmentSearchField.setPivotY(0);
         if (initialDialogsType == DIALOGS_TYPE_DEFAULT) {
+            ActionBarMenuItem chatStatsItem = menu.addItem(-48, R.drawable.msg_stats);
+            chatStatsItem.setContentDescription("TeleMap");
+            chatStatsItem.setOnClickListener(v -> showChatStats());
             speedItem = menu.addItem(-47, R.drawable.avd_speed);
             AndroidUtilities.removeFromParent(speedItem);
             speedItem.setOnClickListener(v -> showDialog(new PremiumFeatureBottomSheet(DialogsActivity.this, PremiumPreviewFragment.PREMIUM_FEATURE_DOWNLOAD_SPEED, true)));
