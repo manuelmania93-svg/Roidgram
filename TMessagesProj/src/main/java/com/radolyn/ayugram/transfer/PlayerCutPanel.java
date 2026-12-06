@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.provider.MediaStore;
+import androidx.core.content.FileProvider;
 import android.view.Gravity;
 import android.view.View;
 import android.view.inputmethod.InputMethodManager;
@@ -66,6 +67,8 @@ public class PlayerCutPanel extends FrameLayout {
     private TextView frameHint;
     private LinearLayout actionRow;
     private LinearLayout resultRow;
+    /** v4.28: in "Don't keep on phone" mode the cut stays this temp cache file until the panel closes. */
+    private File tempResultFile;
     private VideoTimelinePlayView timeline;
 
     private String path;
@@ -200,6 +203,16 @@ public class PlayerCutPanel extends FrameLayout {
         statusLine = label("", 13, WHITE, false);
         statusLine.setPadding(0, 0, 0, dp(6));
         col.addView(statusLine);
+
+        // v4.28: opt-in "Don't keep on phone". Default OFF - the cut is saved to
+        // Movies/Roidgram as before unless he turns this on.
+        final android.widget.CheckBox noKeepBox = new android.widget.CheckBox(getContext());
+        noKeepBox.setText("Don't keep on phone: temp only, deleted when this panel closes");
+        noKeepBox.setTextColor(GRAY);
+        noKeepBox.setTextSize(12);
+        noKeepBox.setChecked(noKeep());
+        noKeepBox.setOnCheckedChangeListener((b, on) -> getContext().getSharedPreferences("locked_transfer", 0).edit().putBoolean("cut_no_keep", on).apply());
+        col.addView(noKeepBox);
 
         actionRow = new LinearLayout(getContext());
         actionRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -416,6 +429,8 @@ public class PlayerCutPanel extends FrameLayout {
         setExact(false);
         cutting = false;
         resultUri = null;
+        tempResultFile = null;
+        sweepTempCuts();
         resultRow.setVisibility(GONE);
         actionRow.setVisibility(VISIBLE);
         statusLine.setText("Length " + fmtTime(durationUs) + ". A and B default to the whole video.");
@@ -453,9 +468,35 @@ public class PlayerCutPanel extends FrameLayout {
 
     public void hidePanel() {
         hideKeyboard();
+        if (tempResultFile != null) {
+            tempResultFile.delete();
+            tempResultFile = null;
+        }
         setVisibility(GONE);
         if (delegate != null) {
             delegate.closeCutPanel();
+        }
+    }
+
+    private boolean noKeep() {
+        return getContext().getSharedPreferences("locked_transfer", 0).getBoolean("cut_no_keep", false);
+    }
+
+    /** Deletes leftover temp cuts older than 6 h (e.g. after an app kill mid-upload). */
+    private void sweepTempCuts() {
+        try {
+            File[] files = getContext().getCacheDir().listFiles();
+            if (files == null) {
+                return;
+            }
+            long now = System.currentTimeMillis();
+            for (File f : files) {
+                if (f != null && f.getName().startsWith("pcut_") && now - f.lastModified() > 6L * 3600L * 1000L) {
+                    f.delete();
+                }
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
         }
     }
 
@@ -542,12 +583,28 @@ public class PlayerCutPanel extends FrameLayout {
             statusLine.setText("Cut failed: " + (reason == null ? "unknown" : reason));
             return;
         }
-        statusLine.setText("Saving to Movies/Roidgram...");
         final String snapNote = (snappedA >= 0 && (snappedA != s || snappedB != e))
                 ? " Snapped to keyframes: " + fmtTime(snappedA) + " - " + fmtTime(snappedB) + "."
                 : "";
+        final String name = outBase + "_cut_" + fmtFileTime(snappedA >= 0 ? snappedA : s) + "-" + fmtFileTime(snappedB >= 0 ? snappedB : e) + ".mp4";
+        if (noKeep()) {
+            // v4.28: skip the Movies/Roidgram copy. The temp cache file is handed to
+            // Open/Share/Send to chat via the FileProvider (the send pipeline copies it
+            // into its own cache, so the upload does not need this file afterwards) and
+            // it is deleted when the panel closes or on the next sweep.
+            resultUri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".provider", out);
+            tempResultFile = out;
+            long bytes = out.length();
+            cutting = false;
+            setButtonsEnabled(true);
+            statusLine.setText("Done: " + name + " (" + (bytes >> 20) + " MB) - temp only, deleted when you close this panel." + snapNote);
+            actionRow.setVisibility(GONE);
+            resultRow.setVisibility(VISIBLE);
+            toast("Cut ready (not saved to the gallery)");
+            return;
+        }
+        statusLine.setText("Saving to Movies/Roidgram...");
         new Thread(() -> {
-            String name = outBase + "_cut_" + fmtFileTime(snappedA >= 0 ? snappedA : s) + "-" + fmtFileTime(snappedB >= 0 ? snappedB : e) + ".mp4";
             Uri uri = saveToMovies(name, out);
             long bytes = out.length();
             out.delete();
