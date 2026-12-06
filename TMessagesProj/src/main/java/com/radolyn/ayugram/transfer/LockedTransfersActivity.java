@@ -10,6 +10,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.DownloadController;
+import org.telegram.messenger.ImageLoader;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.UserConfig;
 import org.telegram.ui.ActionBar.ActionBar;
@@ -25,6 +27,18 @@ import java.util.ArrayList;
 public class LockedTransfersActivity extends BaseFragment implements LockedTransferRunner.Listener, JoinSplitRunner.Listener {
     private LinearLayout list;
     private Context ctx;
+    /** v4.30: 2 s ticker that keeps the Downloads section's progress bars live while visible. */
+    private boolean dlTicking;
+    private final Runnable dlTicker = new Runnable() {
+        @Override
+        public void run() {
+            if (!dlTicking) {
+                return;
+            }
+            rebuild();
+            AndroidUtilities.runOnUIThread(this, 2000);
+        }
+    };
 
     @Override
     public View createView(Context context) {
@@ -57,10 +71,16 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
         LockedTransferRunner.setListener(this);
         JoinSplitRunner.setListener(this);
         rebuild();
+        if (!dlTicking) {
+            dlTicking = true;
+            AndroidUtilities.runOnUIThread(dlTicker, 2000);
+        }
     }
 
     @Override
     public void onPause() {
+        dlTicking = false;
+        AndroidUtilities.cancelRunOnUIThread(dlTicker);
         super.onPause();
         LockedTransferRunner.setListener(null);
         JoinSplitRunner.setListener(null);
@@ -251,6 +271,61 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
         for (LockedTransferJob j : classic) {
             addJobCard(j);
         }
+
+        addDownloadsSection();
+    }
+
+    /**
+     * v4.30: Downloads section - current downloads with live progress plus this session's
+     * finished downloads (DownloadController's own lists, same data as the app's Downloads
+     * tab). Read-only; nothing here can be deleted from this screen.
+     */
+    private void addDownloadsSection() {
+        final int account = UserConfig.selectedAccount;
+        ArrayList<MessageObject> current = new ArrayList<>(DownloadController.getInstance(account).downloadingFiles);
+        ArrayList<MessageObject> recent = new ArrayList<>(DownloadController.getInstance(account).recentDownloadingFiles);
+        list.addView(section("Downloads"));
+        LinearLayout box = whiteBox();
+        LinearLayout p = padded();
+        if (current.isEmpty()) {
+            p.addView(text("Nothing is downloading right now.", false, false));
+        } else {
+            p.addView(text("Downloading now", true, false));
+            for (MessageObject m : current) {
+                String name = m.getFileName();
+                if (name == null || name.isEmpty()) {
+                    name = "file";
+                }
+                long size = m.getSize();
+                Float prog = ImageLoader.getInstance().getFileProgress(m.getFileName());
+                String line = name + "  (" + (size >> 20) + " MB)";
+                p.addView(text(prog != null ? line + "  -  " + Math.min(100, (int) (prog * 100)) + "%" : line, false, false));
+                if (prog != null) {
+                    android.widget.ProgressBar pb = new android.widget.ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal);
+                    pb.setMax(100);
+                    pb.setProgress(Math.min(100, (int) (prog * 100)));
+                    p.addView(pb, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, AndroidUtilities.dp(8)));
+                }
+            }
+        }
+        if (recent.isEmpty()) {
+            p.addView(text("No finished downloads in this session yet.", true, false));
+        } else {
+            p.addView(text("Finished this session", true, false));
+            int shown = 0;
+            for (int i = recent.size() - 1; i >= 0 && shown < 20; i--, shown++) {
+                MessageObject m = recent.get(i);
+                String name = m.getFileName();
+                if (name == null || name.isEmpty()) {
+                    name = "file";
+                }
+                p.addView(text(name + "  (" + (m.getSize() >> 20) + " MB)", false, false));
+            }
+        }
+        box.addView(p);
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp2.bottomMargin = AndroidUtilities.dp(8);
+        list.addView(box, lp2);
     }
 
     private void addJobCard(LockedTransferJob j) {
