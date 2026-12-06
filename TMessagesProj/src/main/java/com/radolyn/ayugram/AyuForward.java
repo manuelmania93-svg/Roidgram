@@ -109,6 +109,8 @@ public class AyuForward {
     private volatile int lastItemResult = AyuSequentialUtils.SEND_FAILED;
     private volatile boolean compressOversize;
     private final java.util.concurrent.CopyOnWriteArrayList<File> tempCopies = new java.util.concurrent.CopyOnWriteArrayList<>();
+    /** Partial files fetched by the range cut download (message id -> sparse MP4 holding only the cut range). */
+    private final java.util.HashMap<Integer, File> rangeCutFiles = new java.util.HashMap<>();
     /** Split parts of an unfinished item: kept across runs so a resume can reuse them. */
     private final java.util.HashSet<String> keepForResume = new java.util.HashSet<>();
 
@@ -368,6 +370,40 @@ public class AyuForward {
 
             boolean fullAyuForwardsNeeded = isFullAyuForwardsNeeded(messages);
             ArrayList<MessageObject> pendingDownloads = collectPendingDownloads(messages, fullAyuForwardsNeeded);
+            // Range cut download (opt-in switch in the custom cut dialog, default OFF): when a cut
+            // range is set, a video that is not on the phone yet is fetched as a partial file
+            // holding only the moov plus the bytes of the cut range, and the cut then runs on
+            // that. Any failure falls back to the normal full download.
+            android.content.SharedPreferences rcPrefs = org.telegram.messenger.ApplicationLoader.applicationContext
+                    .getSharedPreferences("locked_transfer", 0);
+            long rcStartUs = rcPrefs.getLong("cut_start_us", -1);
+            long rcEndUs = rcPrefs.getLong("cut_end_us", -1);
+            if (rcStartUs >= 0 && rcPrefs.getBoolean("cut_range_download", false) && !pendingDownloads.isEmpty()) {
+                ArrayList<MessageObject> fullOnly = new ArrayList<>();
+                for (MessageObject pm : pendingDownloads) {
+                    boolean ranged = false;
+                    if (pm != null && pm.isVideo() && !pm.isGif() && pm.getDocument() != null && pm.getDocument().size > 0) {
+                        updateLoadingState("Downloading only the cut range...");
+                        File out = new File(org.telegram.messenger.ApplicationLoader.applicationContext.getCacheDir(), "lt_range_" + pm.getId() + "_" + System.currentTimeMillis() + ".mp4");
+                        com.radolyn.ayugram.transfer.RangeCutDownloader.Result rr = com.radolyn.ayugram.transfer.RangeCutDownloader.fetch(currentAccount, pm, rcStartUs, rcEndUs, out);
+                        if (rr != null && rr.ok && rr.file != null && rr.file.exists()) {
+                            rangeCutFiles.put(pm.getId(), rr.file);
+                            tempCopies.add(rr.file);
+                            ranged = true;
+                            FileLog.d("range cut download ok for message " + pm.getId() + ": " + (rr.fetchedBytes >> 20) + " MB fetched of " + (pm.getSize() >> 20) + " MB");
+                        } else {
+                            if (out.exists()) {
+                                out.delete();
+                            }
+                            FileLog.d("range cut download skipped full fallback for message " + pm.getId() + ": " + (rr != null ? rr.reason : "no result"));
+                        }
+                    }
+                    if (!ranged) {
+                        fullOnly.add(pm);
+                    }
+                }
+                pendingDownloads = fullOnly;
+            }
             if (!pendingDownloads.isEmpty()) {
                 updateLoadingState(LocaleController.getString(R.string.ForceForwardStatusWaitingDownloads));
                 AyuSequentialUtils.loadDocumentsSync(currentAccount, pendingDownloads);
@@ -1115,6 +1151,10 @@ public class AyuForward {
     }
 
     private File resolveExistingFile(MessageObject messageObject) {
+        File ranged = rangeCutFiles.get(messageObject.getId());
+        if (ranged != null && ranged.exists()) {
+            return ranged;
+        }
         String path = resolvePath(messageObject);
         if (TextUtils.isEmpty(path)) {
             return null;

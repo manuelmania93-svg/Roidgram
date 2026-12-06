@@ -171,7 +171,7 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
         });
         opts.addView(capCell);
         TextSettingsCell cutCell = new TextSettingsCell(ctx);
-        cutCell.setTextAndValue("Custom cut", cutStartUs < 0 ? "Off" : fmtCut(cutStartUs) + " - " + (cutEndUs > 0 ? fmtCut(cutEndUs) : "end") + (cutExact ? ", Exact" : ", Fast"), true);
+        cutCell.setTextAndValue("Custom cut", cutStartUs < 0 ? "Off" : fmtCut(cutStartUs) + " - " + (cutEndUs > 0 ? fmtCut(cutEndUs) : "end") + (cutExact ? ", Exact" : ", Fast") + (lp.getBoolean("cut_range_download", false) ? ", partial download" : ""), true);
         cutCell.setOnClickListener(v -> showCutRangeDialog(lp, cutStartUs, cutEndUs));
         opts.addView(cutCell);
         TextCheckCell delCell = new TextCheckCell(ctx);
@@ -355,13 +355,17 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
         exact.setText("Exact mode (re-encode, frame-accurate; Fast is lossless and snaps to keyframes)");
         exact.setChecked(lp.getBoolean("cut_exact", false));
         box.addView(exact);
+        final android.widget.Switch rangeDl = new android.widget.Switch(ctx);
+        rangeDl.setText("Download only the cut part (skips downloading the whole video; beta)");
+        rangeDl.setChecked(lp.getBoolean("cut_range_download", false));
+        box.addView(rangeDl);
         AlertDialog.Builder b = new AlertDialog.Builder(ctx);
         b.setTitle("Custom cut range");
         b.setView(box);
         b.setNegativeButton("Cancel", null);
         if (curStartUs >= 0) {
             b.setNeutralButton("Clear range", (d, w) -> {
-                lp.edit().putLong("cut_start_us", -1).putLong("cut_end_us", -1).apply();
+                lp.edit().putLong("cut_start_us", -1).putLong("cut_end_us", -1).putBoolean("cut_range_download", false).apply();
                 rebuild();
             });
         }
@@ -372,7 +376,7 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
                 android.widget.Toast.makeText(ctx, "Enter a start like 0:42:10; the end must be after the start (or empty).", android.widget.Toast.LENGTH_LONG).show();
                 return;
             }
-            lp.edit().putLong("cut_start_us", s).putLong("cut_end_us", e).putBoolean("cut_exact", exact.isChecked()).apply();
+            lp.edit().putLong("cut_start_us", s).putLong("cut_end_us", e).putBoolean("cut_exact", exact.isChecked()).putBoolean("cut_range_download", rangeDl.isChecked()).apply();
             rebuild();
         });
         b.show();
