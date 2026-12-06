@@ -464,7 +464,7 @@ public class ChatActivity extends BaseFragment implements
 
     private MessageMenuStatus lastMessageMenuStatus = new MessageMenuStatus(false, false, false, false, false, false, false, false, false);
     // Roidgram: upstream capped multi-select at 1000; raised. Forwards chunk at 100/request (SendMessagesHelper), deletes send one request (see commit msg).
-    private static final int MAX_SELECTED_MESSAGES = 10_000;
+    private static final int MAX_SELECTED_MESSAGES = Integer.MAX_VALUE;
     private static final int PLUGIN_MESSAGE_MENU_OPTION_BASE = 0x70000000;
     private static final int PLUGIN_CHAT_ACTION_MENU_OPTION_BASE = 0x71000000;
     private static final int PLUGIN_CHAT_ACTION_MENU_GAP_ID = 0x71fffffe;
@@ -493,6 +493,7 @@ public class ChatActivity extends BaseFragment implements
     private int selectBetweenEnd;
     private int selectBetweenLoadQuery = -1;
     private int selectBetweenLastCursor = -1;
+    private int selectBetweenRetries;
     private final static int nkactionbarbtn_action_mode_other = 2002;
 
     private final static int nkheaderbtn_show_pinned = 2003;
@@ -20798,9 +20799,22 @@ public class ChatActivity extends BaseFragment implements
             }
         }
         Integer cursor = SelectBetweenPlanner.INSTANCE.cursor(loadedInRange, selectBetweenBegin);
-        Integer stop = SelectBetweenPlanner.INSTANCE.stopReason(cursor, selectBetweenBegin, forwardEndReached[0], selectBetweenLastCursor, capHit);
+        Integer stop = SelectBetweenPlanner.INSTANCE.stopReason(cursor, selectBetweenBegin, endReached[0], selectBetweenLastCursor, capHit);
+        if (stop != null && stop == SelectBetweenPlanner.STOP_NO_PROGRESS && messagesDict[0].get(selectBetweenBegin) == null && selectBetweenRetries < 4) {
+            // The page may not have been merged into the list yet (or came back empty): ask again before giving up.
+            selectBetweenRetries++;
+            selectBetweenLastCursor = -1;
+            AndroidUtilities.runOnUIThread(this::continueSelectBetweenLoad, 700);
+            return;
+        }
+        if (stop == null) {
+            selectBetweenRetries = 0;
+        }
         if (stop != null) {
             selectBetweenLoading = false;
+            selectBetweenRetries = 0;
+            String why = stop == SelectBetweenPlanner.STOP_COMPLETE ? "range complete" : stop == SelectBetweenPlanner.STOP_HISTORY_END ? "reached start of history before the first message" : stop == SelectBetweenPlanner.STOP_CAP ? "cap" : (messagesDict[0].get(selectBetweenBegin) != null ? "range complete" : "stopped early: first message not loaded (oldest loaded id " + cursor + ", first id " + selectBetweenBegin + ")");
+            android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + (selectedMessagesIds[0].size() + selectedMessagesIds[1].size()) + ": " + why, android.widget.Toast.LENGTH_LONG).show();
             return;
         }
         selectBetweenLastCursor = cursor;
@@ -20811,7 +20825,7 @@ public class ChatActivity extends BaseFragment implements
         }
         selectBetweenLoadQuery = lastLoadIndex;
         waitingForLoad.add(lastLoadIndex);
-        getMessagesController().loadMessages(dialog_id, mergeDialogId, false, 50, cursor, 0, true, cursorDate, classGuid, 1, 0, chatMode, threadMessageId, replyMaxReadId, lastLoadIndex++, isTopic);
+        getMessagesController().loadMessages(dialog_id, mergeDialogId, false, 100, cursor, 0, true, cursorDate, classGuid, 1, 0, chatMode, threadMessageId, replyMaxReadId, lastLoadIndex++, isTopic);
     }
 
     private void addToSelectedMessages(MessageObject messageObject, boolean outside) {
