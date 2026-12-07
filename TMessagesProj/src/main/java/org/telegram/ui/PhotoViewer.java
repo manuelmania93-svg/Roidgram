@@ -18633,9 +18633,20 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             return;
         }
         File f = FileLoader.getInstance(currentAccount).getPathToMessage(currentMessageObject.messageOwner);
-        if (f == null || !f.exists()) {
-            Toast.makeText(parentActivity, "Download the video first, then cut it.", Toast.LENGTH_LONG).show();
-            return;
+        boolean haveFile = f != null && f.exists();
+        // Roidgram v4.33: with the opt-in partial-download switch (Locked transfers > Custom cut)
+        // ON, the cut panel also opens for a video that is not on the phone yet - on Cut it
+        // fetches only the cut range (v4.31 RangeCutDownloader) and falls back to a full
+        // download on failure. Switch OFF: unchanged behavior (toast and return).
+        if (!haveFile) {
+            boolean rangePref = org.telegram.messenger.ApplicationLoader.applicationContext
+                    .getSharedPreferences("locked_transfer", 0).getBoolean("cut_range_download", false);
+            boolean canRange = rangePref && currentMessageObject.getDocument() != null
+                    && currentMessageObject.getDocument().size > 0 && !currentMessageObject.isGif();
+            if (!canRange) {
+                Toast.makeText(parentActivity, "Download the video first, then cut it.", Toast.LENGTH_LONG).show();
+                return;
+            }
         }
         if (cutPanel == null) {
             cutPanel = new PlayerCutPanel(parentActivity);
@@ -18676,7 +18687,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 base = base.substring(0, dot);
             }
         }
-        cutPanel.showFor(f.getAbsolutePath(), durMs > 0 && durMs != C.TIME_UNSET ? durMs * 1000L : -1, base);
+        cutPanel.setPendingSource(haveFile ? -1 : currentAccount, haveFile ? null : currentMessageObject);
+        cutPanel.showFor(haveFile ? f.getAbsolutePath() : null, durMs > 0 && durMs != C.TIME_UNSET ? durMs * 1000L : -1, base);
     }
 
     public void closePhoto(boolean animated, boolean fromEditMode) {

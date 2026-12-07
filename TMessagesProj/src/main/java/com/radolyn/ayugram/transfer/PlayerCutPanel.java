@@ -72,6 +72,16 @@ public class PlayerCutPanel extends FrameLayout {
     private VideoTimelinePlayView timeline;
 
     private String path;
+    // Roidgram v4.33: when the video is not on the phone yet and the opt-in partial-download
+    // switch is ON, the panel opens with path == null and downloads only the cut range when
+    // Cut is pressed (v4.31 RangeCutDownloader), with a full download as the fallback.
+    private int pendingAccount = -1;
+    private org.telegram.messenger.MessageObject pendingMessage;
+
+    public void setPendingSource(int account, org.telegram.messenger.MessageObject message) {
+        pendingAccount = account;
+        pendingMessage = message;
+    }
     private long durationUs = -1;
     private int fps = 30;
     private String outBase = "video";
@@ -412,13 +422,20 @@ public class PlayerCutPanel extends FrameLayout {
         return (s / 3600) + ":" + String.format("%02d:%02d", (s / 60) % 60, s % 60);
     }
 
-    /** Opens the panel for a downloaded local video file. durationUs <= 0 = probe it. */
+    /** Opens the panel for a local video file, or with videoPath == null for a video that is
+     *  not downloaded yet (v4.33, opt-in). durationUs <= 0 = probe it / read the document. */
     public void showFor(String videoPath, long durationUsHint, String displayBase) {
         path = videoPath;
         outBase = displayBase == null || displayBase.isEmpty() ? "video" : displayBase;
         durationUs = durationUsHint;
-        if (durationUs <= 0) {
+        if (durationUs <= 0 && path != null) {
             probe();
+        }
+        if (durationUs <= 0 && pendingMessage != null) {
+            double docDur = pendingMessage.getDuration();
+            if (docDur > 0) {
+                durationUs = (long) (docDur * 1_000_000L);
+            }
         }
         if (durationUs <= 0) {
             toast("Cannot read this video's length yet - play it once, then try again.");
@@ -434,9 +451,17 @@ public class PlayerCutPanel extends FrameLayout {
         resultRow.setVisibility(GONE);
         actionRow.setVisibility(VISIBLE);
         statusLine.setText("Length " + fmtTime(durationUs) + ". A and B default to the whole video.");
-        frameHint.setText("1f = one frame (1/" + Math.max(1, fps) + " s). The strip below mirrors A/B.");
+        if (path != null) {
+            frameHint.setText("1f = one frame (1/" + Math.max(1, fps) + " s). The strip below mirrors A/B.");
+        } else {
+            frameHint.setText("1f = one frame (1/" + Math.max(1, fps) + " s). No preview strip - the video is not on the phone yet; only the cut part gets downloaded.");
+        }
         syncFields();
-        timeline.setVideoPath(path, 0, 0f, 1f, -1);
+        if (path != null) {
+            timeline.setVideoPath(path, 0, 0f, 1f, -1);
+        } else {
+            timeline.destroy();
+        }
         setVisibility(VISIBLE);
         bringToFront();
     }
@@ -444,6 +469,9 @@ public class PlayerCutPanel extends FrameLayout {
     private void probe() {
         android.media.MediaExtractor ex = new android.media.MediaExtractor();
         try {
+            if (path == null) {
+                return;
+            }
             ex.setDataSource(path);
             for (int i = 0; i < ex.getTrackCount(); i++) {
                 android.media.MediaFormat mf = ex.getTrackFormat(i);
@@ -533,6 +561,39 @@ public class PlayerCutPanel extends FrameLayout {
         final File out = new File(getContext().getCacheDir(), "pcut_" + System.currentTimeMillis() + ".mp4");
         statusLine.setText(ex ? "Cutting " + fmtTime(s) + " - " + fmtTime(e) + " (Exact, re-encoding)..." : "Cutting " + fmtTime(s) + " - " + fmtTime(e) + " (Fast, lossless)...");
         new Thread(() -> {
+            String srcPath = path;
+            File rangeTmp = null;
+            if ((srcPath == null || !new File(srcPath).exists()) && pendingMessage != null) {
+                // v4.33: fetch only the cut range (sparse file at true offsets, cut with the
+                // original A/B times); on any failure fall back to a full download.
+                final int account = pendingAccount >= 0 ? pendingAccount : org.telegram.messenger.UserConfig.selectedAccount;
+                final File rt = new File(getContext().getCacheDir(), "pcut_range_" + System.currentTimeMillis() + ".mp4");
+                rangeTmp = rt;
+                AndroidUtilities.runOnUIThread(() -> statusLine.setText("Downloading only the cut range " + fmtTime(s) + " - " + fmtTime(e) + "..."));
+                com.radolyn.ayugram.transfer.RangeCutDownloader.Result rr = com.radolyn.ayugram.transfer.RangeCutDownloader.fetch(account, pendingMessage, s, e, rt);
+                if (rr != null && rr.ok && rr.file != null && rr.file.exists()) {
+                    srcPath = rr.file.getAbsolutePath();
+                } else {
+                    if (rt.exists()) {
+                        rt.delete();
+                    }
+                    rangeTmp = null;
+                    final String why = rr != null && rr.reason != null ? rr.reason : "no result";
+                    AndroidUtilities.runOnUIThread(() -> statusLine.setText("Range download failed (" + why + ") - downloading the whole video instead..."));
+                    java.util.ArrayList<org.telegram.messenger.MessageObject> one = new java.util.ArrayList<>();
+                    one.add(pendingMessage);
+                    com.radolyn.ayugram.utils.seq.AyuSequentialUtils.loadDocumentsSync(account, one);
+                    File dl = org.telegram.messenger.FileLoader.getInstance(account).getPathToMessage(pendingMessage.messageOwner);
+                    if (dl != null && dl.exists() && !dl.isDirectory()) {
+                        srcPath = dl.getAbsolutePath();
+                    }
+                }
+            }
+            if (srcPath == null) {
+                AndroidUtilities.runOnUIThread(() -> onCutDone(out, false, "Could not get the video onto the phone.", -1, -1, s, e));
+                return;
+            }
+            final String cutSrc = srcPath;
             if (ex) {
                 startProgressPoll();
             }
@@ -540,15 +601,18 @@ public class PlayerCutPanel extends FrameLayout {
             long snappedA = -1, snappedB = -1;
             boolean ok;
             if (ex) {
-                org.telegram.messenger.video.OversizeCompressor.Result r = org.telegram.messenger.video.OversizeCompressor.compressRangeOriginalQuality(path, out, s, e);
+                org.telegram.messenger.video.OversizeCompressor.Result r = org.telegram.messenger.video.OversizeCompressor.compressRangeOriginalQuality(cutSrc, out, s, e);
                 ok = r.ok && r.file != null && r.file.length() > 0;
                 reason = r.reason;
             } else {
-                org.telegram.messenger.video.LosslessVideoSplitter.CutResult r = org.telegram.messenger.video.LosslessVideoSplitter.cut(path, out, s, e);
+                org.telegram.messenger.video.LosslessVideoSplitter.CutResult r = org.telegram.messenger.video.LosslessVideoSplitter.cut(cutSrc, out, s, e);
                 ok = r.ok && r.file != null && r.file.length() > 0;
                 reason = r.reason;
                 snappedA = r.snappedStartUs;
                 snappedB = r.snappedEndUs;
+            }
+            if (rangeTmp != null) {
+                rangeTmp.delete();
             }
             final boolean fOk = ok;
             final String fReason = reason;
