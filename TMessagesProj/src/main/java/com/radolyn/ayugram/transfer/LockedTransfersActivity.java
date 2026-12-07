@@ -171,7 +171,7 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
         });
         opts.addView(capCell);
         TextSettingsCell cutCell = new TextSettingsCell(ctx);
-        cutCell.setTextAndValue("Custom cut", cutStartUs < 0 ? "Off" : fmtCut(cutStartUs) + " - " + (cutEndUs > 0 ? fmtCut(cutEndUs) : "end") + (cutExact ? ", Exact" : ", Fast") + (lp.getBoolean("cut_range_download", false) ? ", partial download" : ""), true);
+        cutCell.setTextAndValue("Custom cut", cutStartUs < 0 ? "Off" : fmtCut(cutStartUs) + " - " + (cutEndUs > 0 ? fmtCut(cutEndUs) : "end") + (cutExact ? ", Exact" : ", Fast") + (lp.getBoolean("cut_range_download", true) ? ", partial download" : ""), true);
         cutCell.setOnClickListener(v -> showCutRangeDialog(lp, cutStartUs, cutEndUs));
         opts.addView(cutCell);
         TextCheckCell delCell = new TextCheckCell(ctx);
@@ -357,7 +357,7 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
         box.addView(exact);
         final android.widget.Switch rangeDl = new android.widget.Switch(ctx);
         rangeDl.setText("Download only the cut part (skips downloading the whole video; beta)");
-        rangeDl.setChecked(lp.getBoolean("cut_range_download", false));
+        rangeDl.setChecked(lp.getBoolean("cut_range_download", true));
         box.addView(rangeDl);
         AlertDialog.Builder b = new AlertDialog.Builder(ctx);
         b.setTitle("Custom cut range");

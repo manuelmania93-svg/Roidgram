@@ -378,7 +378,7 @@ public class AyuForward {
                     .getSharedPreferences("locked_transfer", 0);
             long rcStartUs = rcPrefs.getLong("cut_start_us", -1);
             long rcEndUs = rcPrefs.getLong("cut_end_us", -1);
-            if (rcStartUs >= 0 && rcPrefs.getBoolean("cut_range_download", false) && !pendingDownloads.isEmpty()) {
+            if (rcStartUs >= 0 && rcPrefs.getBoolean("cut_range_download", true) && !pendingDownloads.isEmpty()) {
                 ArrayList<MessageObject> fullOnly = new ArrayList<>();
                 for (MessageObject pm : pendingDownloads) {
                     boolean ranged = false;

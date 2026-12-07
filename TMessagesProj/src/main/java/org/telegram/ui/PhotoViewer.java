@@ -18640,7 +18640,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         // download on failure. Switch OFF: unchanged behavior (toast and return).
         if (!haveFile) {
             boolean rangePref = org.telegram.messenger.ApplicationLoader.applicationContext
-                    .getSharedPreferences("locked_transfer", 0).getBoolean("cut_range_download", false);
+                    .getSharedPreferences("locked_transfer", 0).getBoolean("cut_range_download", true);
             boolean canRange = rangePref && currentMessageObject.getDocument() != null
                     && currentMessageObject.getDocument().size > 0 && !currentMessageObject.isGif();
             if (!canRange) {
