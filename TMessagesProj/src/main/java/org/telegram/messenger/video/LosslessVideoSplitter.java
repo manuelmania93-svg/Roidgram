@@ -141,33 +141,91 @@ public class LosslessVideoSplitter {
             }
 
             long writeStartAt = System.currentTimeMillis();
-            for (int p = 0; p < ranges.size(); p++) {
-                long pStart = ranges.get(p)[0];
-                long pEnd = ranges.get(p)[1];
-                File part = new File(outDir, in.getName().replaceFirst("(\\.[^.]*)?$", "")
-                        + "_part" + (p + 1) + "of" + ranges.size() + ".mp4");
+            // v4.34: verify each written part's ACTUAL size against the cap. The initial
+            // boundaries are budgeted from the file's AVERAGE bitrate, so a VBR-heavy stretch
+            // can overshoot; oversized parts are re-split at keyframes using the MEASURED
+            // bitrate of that range, repeatedly, until every part is under the cap. A range
+            // that cannot be subdivided (a single GOP bigger than the cap) fails the split,
+            // and the caller falls back to re-encoding.
+            String partBase = in.getName().replaceFirst("(\\.[^.]*)?$", "");
+            ArrayList<long[]> todo2 = new ArrayList<>(ranges);
+            ArrayList<File> written = new ArrayList<>();
+            int workSeq = 0;
+            int remuxCount = 0;
+            while (!todo2.isEmpty()) {
+                long[] rg = todo2.remove(0);
+                long pStart = rg[0];
+                long pEnd = rg[1];
+                long plannedEnd = pEnd >= 0 ? pEnd : durationUs;
+                File part = new File(outDir, "lswork_" + (workSeq++) + "_" + writeStartAt + ".mp4");
                 long[] pts = remuxRange(src, part, vTrack, aTrack, pStart, pEnd, rotation, durationUs, writeStartAt);
                 if (pts == null) {
-                    r.reason = "remux failed at part " + (p + 1);
-                    for (File f : r.parts) f.delete();
+                    r.reason = "remux failed at part " + (written.size() + 1);
                     part.delete();
+                    for (File f : written) f.delete();
+                    r.parts.clear();
+                    return r;
+                }
+                if (++remuxCount > 100) {
+                    r.reason = "split did not converge (too many re-splits)";
+                    part.delete();
+                    for (File f : written) f.delete();
                     r.parts.clear();
                     return r;
                 }
                 // verify coverage: the written video must reach the planned part end
-                long plannedEnd = pEnd >= 0 ? pEnd : durationUs;
                 long tolUs = Math.max(2_000_000L, (plannedEnd - pStart) / 100);
                 if (pts[1] < plannedEnd - tolUs) {
                     long missingS = (plannedEnd - pts[1]) / 1_000_000L;
-                    r.reason = "part " + (p + 1) + " is ~" + missingS
+                    r.reason = "part " + (written.size() + 1) + " is ~" + missingS
                             + " s shorter than planned (source gap or read error) - split aborted";
-                    for (File f : r.parts) f.delete();
                     part.delete();
+                    for (File f : written) f.delete();
                     r.parts.clear();
                     return r;
                 }
-                r.parts.add(part);
-                com.radolyn.ayugram.transfer.LockedTransferRunner.noteSplitPart(p + 1, ranges.size(), part.length());
+                if (part.length() < limitBytes) {
+                    written.add(part);
+                    com.radolyn.ayugram.transfer.LockedTransferRunner.noteSplitPart(written.size(), written.size() + todo2.size(), part.length());
+                    continue;
+                }
+                // oversized: measure this range's real bitrate and re-split it finer
+                long spanUs = Math.max(1L, plannedEnd - pStart);
+                double measuredBytesPerUs = (double) part.length() / (double) spanUs;
+                long overMb = part.length() >> 20;
+                part.delete();
+                long budget2Us = (long) (limitBytes * (1.0 - MARGIN) / measuredBytesPerUs);
+                ArrayList<long[]> subs = subranges(syncs, pStart, plannedEnd, budget2Us);
+                if (subs.size() < 2) {
+                    r.reason = "a single keyframe block is bigger than the cap (" + overMb
+                            + " MB in one GOP) - this video needs re-encoding instead";
+                    for (File f : written) f.delete();
+                    r.parts.clear();
+                    return r;
+                }
+                com.radolyn.ayugram.transfer.LockedTransferRunner.noteEvent("Part was " + overMb
+                        + " MB (VBR overshoot) - re-splitting it into " + subs.size() + " smaller parts");
+                // keep order: subranges replace the oversized range at the front of the queue
+                todo2.addAll(0, subs);
+            }
+            if (written.size() < 2) {
+                for (File f : written) f.delete();
+                r.parts.clear();
+                r.reason = "does not split (single huge GOP or small file)";
+                return r;
+            }
+            int total = written.size();
+            for (int i = 0; i < total; i++) {
+                File w = written.get(i);
+                File named = new File(outDir, partBase + "_part" + (i + 1) + "of" + total + ".mp4");
+                if (named.exists()) {
+                    named.delete();
+                }
+                if (w.renameTo(named)) {
+                    r.parts.add(named);
+                } else {
+                    r.parts.add(w);
+                }
             }
             r.ok = true;
             return r;
@@ -271,6 +329,31 @@ public class LosslessVideoSplitter {
         } finally {
             try { mmr.release(); } catch (Throwable ignore) {}
         }
+    }
+
+    /** Greedy keyframe-aligned subranges of [startUs, endUs) under a time budget (v4.34). */
+    private static ArrayList<long[]> subranges(ArrayList<Long> syncs, long startUs, long endUs, long budgetUs) {
+        ArrayList<long[]> out = new ArrayList<>();
+        long cur = startUs;
+        while (cur < endUs) {
+            long best = -1;
+            for (long s : syncs) {
+                if (s <= cur) continue;
+                if (s >= endUs) break;
+                if (s - cur <= budgetUs) best = s;
+                else break;
+            }
+            if (best < 0) {
+                // no keyframe inside the budget: take the next keyframe inside the range
+                for (long s : syncs) {
+                    if (s > cur && s < endUs) { best = s; break; }
+                }
+                if (best < 0) best = endUs;
+            }
+            out.add(new long[]{cur, best});
+            cur = best;
+        }
+        return out;
     }
 
     /**
