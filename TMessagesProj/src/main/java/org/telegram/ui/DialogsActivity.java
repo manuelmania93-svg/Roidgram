@@ -14531,6 +14531,14 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
 
         io.add(R.drawable.msg_download, "Locked transfers", () -> presentFragment(new com.radolyn.ayugram.transfer.LockedTransfersActivity()));
+        // Opens Telegram's own download history (the search pager's Downloads tab), same as
+        // the action-bar download icon (menu id 3).
+        io.add(R.drawable.msg_download_solar, "Downloads", () -> {
+            showSearch(true, true, true);
+            if (fragmentSearchFieldWatcher != null) {
+                fragmentSearchFieldWatcher.toggleSearch(true);
+            }
+        });
 
         if (NekoConfig.navigationDrawerEnabled.Bool()) {
             io.add(R.drawable.msg_recent, getString(R.string.RecentChats), () -> {
