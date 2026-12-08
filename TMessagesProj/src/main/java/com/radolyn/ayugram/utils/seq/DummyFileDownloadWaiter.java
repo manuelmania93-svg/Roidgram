@@ -20,6 +20,7 @@ public class DummyFileDownloadWaiter extends SyncWaiter {
         super(currentAccount);
         notifications.add(NotificationCenter.fileLoaded);
         notifications.add(NotificationCenter.fileLoadFailed);
+        notifications.add(NotificationCenter.fileLoadProgressChanged);
         notifications.add(NotificationCenter.httpFileDidLoad);
         notifications.add(NotificationCenter.httpFileDidFailedLoad);
     }
@@ -77,7 +78,21 @@ public class DummyFileDownloadWaiter extends SyncWaiter {
         }
         final String loadedKey = (String) args[0];
         final boolean failure = id == NotificationCenter.fileLoadFailed || id == NotificationCenter.httpFileDidFailedLoad;
+        if (id == NotificationCenter.fileLoadProgressChanged) {
+            Utilities.globalQueue.postRunnable(() -> processProgress(loadedKey));
+            return;
+        }
         Utilities.globalQueue.postRunnable(() -> process(loadedKey, failure));
+    }
+
+    private void processProgress(String key) {
+        // progress on a tracked file: the download is alive, extend the wait window
+        for (String pendingKey : pendingDownloadKeys) {
+            if (matches(pendingKey, key)) {
+                touch();
+                return;
+            }
+        }
     }
 
     private void process(String loadedKey, boolean failure) {

@@ -1,7 +1,9 @@
 package com.radolyn.ayugram.transfer;
 
 import org.telegram.messenger.FileLog;
+import org.telegram.messenger.MessagesController;
 import org.telegram.tgnet.ConnectionsManager;
+import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.NativeByteBuffer;
 import org.telegram.tgnet.TLRPC;
 
@@ -61,11 +63,13 @@ public class RangeCutDownloader {
         location.access_hash = doc.access_hash;
         location.file_reference = doc.file_reference != null ? doc.file_reference : new byte[0];
         location.thumb_size = "";
+        // getFile must go to the document's own DC; FILE_MIGRATE answers move it.
+        final int[] dc = { doc.dc_id };
 
         long size = doc.size;
         byte[] head;
         try {
-            head = fetchBytes(account, location, 0, (int) Math.min(HEAD_SIZE, size));
+            head = fetchBytes(account, location, 0, (int) Math.min(HEAD_SIZE, size), dc, messageObject);
         } catch (Throwable t) {
             res.reason = "head fetch failed: " + t.getMessage();
             return res;
@@ -92,7 +96,7 @@ public class RangeCutDownloader {
                 }
                 int need = (int) (ix.moovOffset + ix.moovSize + 8);
                 try {
-                    head = fetchBytes(account, location, 0, need);
+                    head = fetchBytes(account, location, 0, need, dc, messageObject);
                 } catch (Throwable t) {
                     head = null;
                 }
@@ -114,7 +118,7 @@ public class RangeCutDownloader {
                 }
                 tailStart = size - tailSize;
                 try {
-                    tail = fetchBytes(account, location, tailStart, (int) tailSize);
+                    tail = fetchBytes(account, location, tailStart, (int) tailSize, dc, messageObject);
                 } catch (Throwable t) {
                     tail = null;
                 }
@@ -134,7 +138,7 @@ public class RangeCutDownloader {
                             // moov starts in the window but runs past it: refetch the exact span
                             tailStart = moovAt;
                             try {
-                                tail = fetchBytes(account, location, tailStart, (int) moovSize);
+                                tail = fetchBytes(account, location, tailStart, (int) moovSize, dc, messageObject);
                             } catch (Throwable t) {
                                 tail = null;
                             }
@@ -173,7 +177,7 @@ public class RangeCutDownloader {
 
         byte[] body;
         try {
-            body = fetchBytes(account, location, range[0], rangeLen, progress, res.fetchedBytes, head.length + (tail != null ? tail.length : 0) + rangeLen);
+            body = fetchBytes(account, location, range[0], rangeLen, progress, res.fetchedBytes, head.length + (tail != null ? tail.length : 0) + rangeLen, dc, messageObject);
         } catch (Throwable t) {
             body = null;
         }
@@ -234,12 +238,12 @@ public class RangeCutDownloader {
         return size;
     }
 
-    private static byte[] fetchBytes(int account, TLRPC.InputFileLocation location, long offset, long length) throws Exception {
-        return fetchBytes(account, location, offset, length, null, 0, 0);
+    private static byte[] fetchBytes(int account, TLRPC.TL_inputDocumentFileLocation location, long offset, long length, int[] dc, org.telegram.messenger.MessageObject parentMessage) throws Exception {
+        return fetchBytes(account, location, offset, length, null, 0, 0, dc, parentMessage);
     }
 
     /** Blocking sequential range fetch; offsets aligned down to 4 KB, limits multiples of 4 KB. */
-    private static byte[] fetchBytes(int account, TLRPC.InputFileLocation location, long offset, long length, Progress progress, long alreadyFetched, long totalPlanned) throws Exception {
+    private static byte[] fetchBytes(int account, TLRPC.TL_inputDocumentFileLocation location, long offset, long length, Progress progress, long alreadyFetched, long totalPlanned, int[] dc, org.telegram.messenger.MessageObject parentMessage) throws Exception {
         if (length <= 0) return new byte[0];
         if (length > Integer.MAX_VALUE - 8192) throw new Exception("range too large");
         long alignedStart = (offset / 4096) * 4096;
@@ -251,8 +255,8 @@ public class RangeCutDownloader {
         while (pos < alignedStart + total) {
             int want = (int) Math.min(CHUNK, alignedStart + total - pos);
             want = (want + 4095) / 4096 * 4096;
-            byte[] part = fetchChunk(account, location, pos, want);
-            if (part == null || part.length == 0) {
+            byte[] part = fetchChunk(account, location, pos, want, dc, parentMessage);
+            if (part.length == 0) {
                 throw new Exception("empty chunk at " + pos);
             }
             int copy = (int) Math.min(part.length, out.length - written);
@@ -268,8 +272,11 @@ public class RangeCutDownloader {
         return exact;
     }
 
-    private static byte[] fetchChunk(int account, TLRPC.InputFileLocation location, long offset, int limit) {
-        for (int attempt = 0; attempt < 2; attempt++) {
+    private static byte[] fetchChunk(int account, TLRPC.TL_inputDocumentFileLocation location, long offset, int limit, int[] dc, org.telegram.messenger.MessageObject parentMessage) throws Exception {
+        String lastError = "no response";
+        boolean refRefreshed = false;
+        int plainTries = 0;
+        for (int attempt = 0; attempt < 8; attempt++) {
             CountDownLatch latch = new CountDownLatch(1);
             AtomicReference<byte[]> data = new AtomicReference<>();
             AtomicReference<String> err = new AtomicReference<>();
@@ -294,19 +301,88 @@ public class RangeCutDownloader {
                     err.set(error.code + " " + error.text);
                 }
                 latch.countDown();
-            });
+            }, null, null, 0, dc[0], ConnectionsManager.ConnectionTypeDownload, true);
             try {
                 if (!latch.await(45, TimeUnit.SECONDS)) {
                     err.set("timeout");
                 }
             } catch (InterruptedException ie) {
-                return null;
+                throw new Exception("interrupted");
             }
             if (data.get() != null) {
                 return data.get();
             }
-            FileLog.d("range cut: chunk at " + offset + " failed (" + err.get() + ")" + (attempt == 0 ? ", retrying" : ""));
+            lastError = err.get() != null ? err.get() : "empty response";
+            // File lives on another DC: follow the migrate answer instead of failing blind.
+            if (lastError.contains("FILE_MIGRATE_")) {
+                try {
+                    dc[0] = Integer.parseInt(lastError.substring(lastError.indexOf("FILE_MIGRATE_") + "FILE_MIGRATE_".length()).trim().split("[^0-9]")[0]);
+                    FileLog.d("range cut: following FILE_MIGRATE to dc " + dc[0]);
+                    continue;
+                } catch (Throwable ignored) {
+                }
+            }
+            // Stale file reference: fetch the message once more and take the fresh one.
+            if (!refRefreshed && lastError.contains("FILE_REFERENCE") && parentMessage != null) {
+                refRefreshed = true;
+                if (refreshFileReference(account, location, parentMessage, dc)) {
+                    FileLog.d("range cut: file reference refreshed, retrying chunk");
+                    continue;
+                }
+                throw new Exception(lastError + " - reference refresh failed, the message may be gone from the server");
+            }
+            plainTries++;
+            FileLog.d("range cut: chunk at " + offset + " failed (" + lastError + ")" + (plainTries < 2 ? ", retrying" : ""));
+            if (plainTries >= 2) {
+                break;
+            }
         }
-        return null;
+        throw new Exception(lastError);
+    }
+
+    /** Re-fetches the parent message and copies the fresh file reference (and DC) onto the location. */
+    private static boolean refreshFileReference(int account, TLRPC.TL_inputDocumentFileLocation location, org.telegram.messenger.MessageObject messageObject, int[] dc) {
+        try {
+            TLObject req;
+            long channelId = messageObject.getChannelId();
+            if (channelId != 0) {
+                TLRPC.TL_channels_getMessages r = new TLRPC.TL_channels_getMessages();
+                r.channel = MessagesController.getInstance(account).getInputChannel(channelId);
+                r.id.add(messageObject.getRealId());
+                req = r;
+            } else {
+                TLRPC.TL_messages_getMessages r = new TLRPC.TL_messages_getMessages();
+                r.id.add(messageObject.getRealId());
+                req = r;
+            }
+            CountDownLatch latch = new CountDownLatch(1);
+            AtomicReference<TLObject> resp = new AtomicReference<>();
+            ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> {
+                resp.set(response);
+                latch.countDown();
+            });
+            if (!latch.await(20, TimeUnit.SECONDS) || !(resp.get() instanceof TLRPC.messages_Messages)) {
+                return false;
+            }
+            for (TLRPC.Message m : ((TLRPC.messages_Messages) resp.get()).messages) {
+                if (m == null || m.media == null || m.media.document == null) {
+                    continue;
+                }
+                TLRPC.Document nd = m.media.document;
+                if (nd.id != location.id) {
+                    continue;
+                }
+                if (nd.file_reference != null && nd.file_reference.length > 0) {
+                    location.file_reference = nd.file_reference;
+                    if (nd.dc_id > 0) {
+                        dc[0] = nd.dc_id;
+                    }
+                    return true;
+                }
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+        return false;
     }
 }

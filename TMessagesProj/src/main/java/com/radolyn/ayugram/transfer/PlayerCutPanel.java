@@ -562,6 +562,7 @@ public class PlayerCutPanel extends FrameLayout {
         statusLine.setText(ex ? "Cutting " + fmtTime(s) + " - " + fmtTime(e) + " (Exact, re-encoding)..." : "Cutting " + fmtTime(s) + " - " + fmtTime(e) + " (Fast, lossless)...");
         new Thread(() -> {
             String srcPath = path;
+            String srcPathFailDetail = null;
             File rangeTmp = null;
             if ((srcPath == null || !new File(srcPath).exists()) && pendingMessage != null) {
                 // v4.33: fetch only the cut range (sparse file at true offsets, cut with the
@@ -580,17 +581,35 @@ public class PlayerCutPanel extends FrameLayout {
                     rangeTmp = null;
                     final String why = rr != null && rr.reason != null ? rr.reason : "no result";
                     AndroidUtilities.runOnUIThread(() -> statusLine.setText("Range download failed (" + why + ") - downloading the whole video instead..."));
+                    org.telegram.messenger.FileLoader fl = org.telegram.messenger.FileLoader.getInstance(account);
+                    // A paused viewer stream holds the file name but never completes the full file,
+                    // and loadDocumentsSync would then wait on it instead of downloading: cancel it first.
+                    if (pendingMessage.getDocument() != null) {
+                        String key = org.telegram.messenger.FileLoader.getAttachFileName(pendingMessage.getDocument());
+                        if (fl.isLoadingFile(key)) {
+                            java.util.ArrayList<String> keys = new java.util.ArrayList<>();
+                            keys.add(key);
+                            fl.cancelLoadFiles(keys);
+                        }
+                        fl.loadFile(pendingMessage.getDocument(), pendingMessage, org.telegram.messenger.FileLoader.PRIORITY_NORMAL, 0);
+                    }
                     java.util.ArrayList<org.telegram.messenger.MessageObject> one = new java.util.ArrayList<>();
                     one.add(pendingMessage);
                     com.radolyn.ayugram.utils.seq.AyuSequentialUtils.loadDocumentsSync(account, one);
-                    File dl = org.telegram.messenger.FileLoader.getInstance(account).getPathToMessage(pendingMessage.messageOwner);
+                    File dl = fl.getPathToMessage(pendingMessage.messageOwner);
                     if (dl != null && dl.exists() && !dl.isDirectory()) {
                         srcPath = dl.getAbsolutePath();
+                    } else {
+                        boolean stillLoading = pendingMessage.getDocument() != null && fl.isLoadingFile(org.telegram.messenger.FileLoader.getAttachFileName(pendingMessage.getDocument()));
+                        srcPathFailDetail = stillLoading
+                                ? "download still running after several minutes (slow connection) - try again when it finishes"
+                                : "Telegram's downloader failed; the video may be gone from the server";
                     }
                 }
             }
             if (srcPath == null) {
-                AndroidUtilities.runOnUIThread(() -> onCutDone(out, false, "Could not get the video onto the phone.", -1, -1, s, e));
+                final String detail = srcPathFailDetail != null ? " (" + srcPathFailDetail + ")" : "";
+                AndroidUtilities.runOnUIThread(() -> onCutDone(out, false, "Could not get the video onto the phone." + detail, -1, -1, s, e));
                 return;
             }
             final String cutSrc = srcPath;
