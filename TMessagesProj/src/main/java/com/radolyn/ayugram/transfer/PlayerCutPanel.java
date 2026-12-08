@@ -460,7 +460,9 @@ public class PlayerCutPanel extends FrameLayout {
         if (path != null) {
             timeline.setVideoPath(path, 0, 0f, 1f, -1);
         } else {
-            timeline.destroy();
+            // no preview frames without the file, but keep the A/B handles draggable
+            timeline.clearVideo();
+            syncHandles();
         }
         setVisibility(VISIBLE);
         bringToFront();

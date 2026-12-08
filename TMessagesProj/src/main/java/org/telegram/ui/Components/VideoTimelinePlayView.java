@@ -176,7 +176,7 @@ public class VideoTimelinePlayView extends View {
 
         if (event.getAction() == MotionEvent.ACTION_DOWN) {
             getParent().requestDisallowInterceptTouchEvent(true);
-            if (mediaMetadataRetriever == null) {
+            if (mediaMetadataRetriever == null && delegate == null) {
                 return false;
             }
             int additionWidth = dp(16);
@@ -483,6 +483,15 @@ public class VideoTimelinePlayView extends View {
             currentTask.cancel(true);
             currentTask = null;
         }
+    }
+
+    /** Releases the video/frames like destroy() but keeps the bar interactive (A/B handles still drag). */
+    public void clearVideo() {
+        destroy();
+        progressLeft = 0f;
+        progressRight = 1f;
+        playProgress = 0.5f;
+        invalidate();
     }
 
     public boolean isDragging() {
