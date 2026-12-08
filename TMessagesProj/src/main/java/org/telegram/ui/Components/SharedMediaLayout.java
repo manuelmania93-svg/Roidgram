@@ -5394,11 +5394,15 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
                     closeActionMode();
                     for (int a = 0; a < dids.size(); a++) {
                         long did = dids.get(a).dialogId;
+                        // v4.39: honor the topic picked in the forward target - it was dropped,
+                        // so a bulk forward always landed in General.
+                        int topicId = (int) dids.get(a).topicId;
+                        MessageObject topicTop = topicId != 0 ? SendMessagesHelper.topicRootMessage(profileActivity.getCurrentAccount(), did, topicId) : null;
                         if (message != null) {
-                            profileActivity.getSendMessagesHelper().sendMessage(SendMessagesHelper.SendMessageParams.of(message.toString(), did, null, null, null, true, null, null, null, true, 0, 0, null, false));
+                            profileActivity.getSendMessagesHelper().sendMessage(SendMessagesHelper.SendMessageParams.of(message.toString(), did, null, topicTop, null, true, null, null, null, true, 0, 0, null, false));
                         }
                         // Bulk forward always hides the original sender (drop_author) - Manuel's default.
-                        profileActivity.getSendMessagesHelper().forwardIdsInBatches(src, bulk, 0, did, true);
+                        profileActivity.getSendMessagesHelper().forwardIdsInBatches(src, bulk, 0, did, true, topicId);
                     }
                     android.widget.Toast.makeText(getContext(), "Forwarding " + bulk.length + " in batches of 100, sender hidden.", android.widget.Toast.LENGTH_LONG).show();
                     fragment1.finishFragment();

@@ -2478,6 +2478,27 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
      * is the next batch fetched, so memory stays flat. Obeys FLOOD_WAIT by waiting and retrying.
      */
     public void forwardIdsInBatches(final long srcDialog, final int[] ids, final int from, final long peer, final boolean forwardFromMyName) {
+        forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, 0);
+    }
+
+    /** Resolves a forum topic's root message (same pattern as ChatActivity didSelectDialogs).
+     *  Returns null when the topic is not loaded locally - the send then lands in General,
+     *  which is the pre-v4.39 behavior, never worse. */
+    public static MessageObject topicRootMessage(int account, long peer, int topMsgId) {
+        if (topMsgId == 0 || !DialogObject.isChatDialog(peer)) {
+            return null;
+        }
+        TLRPC.TL_forumTopic topic = MessagesController.getInstance(account).getTopicsController().findTopic(-peer, topMsgId);
+        if (topic == null || topic.topicStartMessage == null) {
+            return null;
+        }
+        MessageObject mo = new MessageObject(account, topic.topicStartMessage, false, false);
+        mo.isTopicMainMessage = true;
+        mo.replyToForumTopic = topic;
+        return mo;
+    }
+
+    public void forwardIdsInBatches(final long srcDialog, final int[] ids, final int from, final long peer, final boolean forwardFromMyName, final int topMsgId) {
         if (from >= ids.length) {
             android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Forwarded " + ids.length + ".", android.widget.Toast.LENGTH_LONG).show();
             return;
@@ -2504,7 +2525,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                     final int waitSec = Math.max(1, Utilities.parseInt(error.text.substring("FLOOD_WAIT_".length())));
                     AndroidUtilities.runOnUIThread(() -> {
                         android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Telegram asks to wait " + waitSec + " s. Forwarding continues automatically.", android.widget.Toast.LENGTH_LONG).show();
-                        AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName), (waitSec + 1) * 1000L);
+                        AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId), (waitSec + 1) * 1000L);
                     });
                 } else {
                     AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Forwarding stopped at " + from + "/" + ids.length + " (error).", android.widget.Toast.LENGTH_LONG).show());
@@ -2525,7 +2546,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             }
             AndroidUtilities.runOnUIThread(() -> {
                 if (list.isEmpty()) {
-                    forwardIdsInBatches(srcDialog, ids, to, peer, forwardFromMyName);
+                    forwardIdsInBatches(srcDialog, ids, to, peer, forwardFromMyName, topMsgId);
                     return;
                 }
                 forwardChunkHook = ok -> {
@@ -2536,9 +2557,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                     if ((to / 100) % 5 == 0 && to < ids.length) {
                         android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Forwarded " + to + "/" + ids.length, android.widget.Toast.LENGTH_SHORT).show();
                     }
-                    forwardIdsInBatches(srcDialog, ids, to, peer, forwardFromMyName);
+                    forwardIdsInBatches(srcDialog, ids, to, peer, forwardFromMyName, topMsgId);
                 };
-                sendMessage(list, peer, forwardFromMyName, false, true, 0, 0);
+                sendMessage(list, peer, forwardFromMyName, false, true, 0, topMsgId != 0 ? topicRootMessage(currentAccount, peer, topMsgId) : null, -1, 0);
                 forwardChunkHook = null;
             });
         });
