@@ -512,17 +512,21 @@ public class PlayerCutPanel extends FrameLayout {
         return getContext().getSharedPreferences("locked_transfer", 0).getBoolean("cut_no_keep", false);
     }
 
-    /** Deletes leftover temp cuts older than 6 h (e.g. after an app kill mid-upload). */
+    /** Deletes leftover temp cuts older than 6 h (e.g. after an app kill mid-upload).
+     *  v4.38: sweeps both cache dirs - cuts up to v4.37 lived in the internal cache,
+     *  newer ones live in the external cache so the send pipeline accepts them. */
     private void sweepTempCuts() {
         try {
-            File[] files = getContext().getCacheDir().listFiles();
-            if (files == null) {
-                return;
-            }
             long now = System.currentTimeMillis();
-            for (File f : files) {
-                if (f != null && f.getName().startsWith("pcut_") && now - f.lastModified() > 6L * 3600L * 1000L) {
-                    f.delete();
+            for (File dir : new File[]{getContext().getCacheDir(), AndroidUtilities.getCacheDir()}) {
+                File[] files = dir == null ? null : dir.listFiles();
+                if (files == null) {
+                    continue;
+                }
+                for (File f : files) {
+                    if (f != null && f.getName().startsWith("pcut_") && now - f.lastModified() > 6L * 3600L * 1000L) {
+                        f.delete();
+                    }
                 }
             }
         } catch (Throwable t) {
@@ -560,7 +564,10 @@ public class PlayerCutPanel extends FrameLayout {
         final long s = aUs;
         final long e = bUs;
         final boolean ex = exact;
-        final File out = new File(getContext().getCacheDir(), "pcut_" + System.currentTimeMillis() + ".mp4");
+        // v4.38: the result MUST live in the external cache. The send pipeline refuses
+        // app-private files (copyFileToCache's isInternalUri(fd) check), so a "Don't keep
+        // on phone" cut handed over from /data/data became "Unsupported attachment".
+        final File out = new File(AndroidUtilities.getCacheDir(), "pcut_" + System.currentTimeMillis() + ".mp4");
         statusLine.setText(ex ? "Cutting " + fmtTime(s) + " - " + fmtTime(e) + " (Exact, re-encoding)..." : "Cutting " + fmtTime(s) + " - " + fmtTime(e) + " (Fast, lossless)...");
         new Thread(() -> {
             String srcPath = path;
@@ -673,7 +680,8 @@ public class PlayerCutPanel extends FrameLayout {
                 : "";
         final String name = outBase + "_cut_" + fmtFileTime(snappedA >= 0 ? snappedA : s) + "-" + fmtFileTime(snappedB >= 0 ? snappedB : e) + ".mp4";
         if (noKeep()) {
-            // v4.28: skip the Movies/Roidgram copy. The temp cache file is handed to
+            // v4.28: skip the Movies/Roidgram copy. The temp file (external cache since
+            // v4.38 - an app-private file is rejected by the send pipeline) is handed to
             // Open/Share/Send to chat via the FileProvider (the send pipeline copies it
             // into its own cache, so the upload does not need this file afterwards) and
             // it is deleted when the panel closes or on the next sweep.
