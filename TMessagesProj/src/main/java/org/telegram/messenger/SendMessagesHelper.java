@@ -2500,7 +2500,8 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
 
     public void forwardIdsInBatches(final long srcDialog, final int[] ids, final int from, final long peer, final boolean forwardFromMyName, final int topMsgId) {
         if (from >= ids.length) {
-            android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Forwarded " + ids.length + ".", android.widget.Toast.LENGTH_LONG).show();
+            // v4.40: no completion toast for a normal (non-locked) forward - Manuel wants
+            // messages only for locked transfers.
             return;
         }
         final int to = Math.min(ids.length, from + 100);
@@ -2554,9 +2555,6 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                         AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Forwarding stopped at " + from + "/" + ids.length + " (error).", android.widget.Toast.LENGTH_LONG).show());
                         return;
                     }
-                    if ((to / 100) % 5 == 0 && to < ids.length) {
-                        android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Forwarded " + to + "/" + ids.length, android.widget.Toast.LENGTH_SHORT).show();
-                    }
                     forwardIdsInBatches(srcDialog, ids, to, peer, forwardFromMyName, topMsgId);
                 };
                 sendMessage(list, peer, forwardFromMyName, false, true, 0, topMsgId != 0 ? topicRootMessage(currentAccount, peer, topMsgId) : null, -1, 0);
@@ -2579,11 +2577,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                 return;
             }
             if (to >= all.size()) {
-                android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Forwarded " + all.size() + ".", android.widget.Toast.LENGTH_LONG).show();
                 return;
-            }
-            if ((to / 100) % 5 == 0) {
-                android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Forwarded " + to + "/" + all.size(), android.widget.Toast.LENGTH_SHORT).show();
             }
             sendForwardQueue(all, to, peer, forwardFromMyName, hideCaption, notify, scheduleDate, scheduleRepeatPeriod, replyToTopMsg, video_timestamp, payStars, monoForumPeerId, suggestionParams);
         };

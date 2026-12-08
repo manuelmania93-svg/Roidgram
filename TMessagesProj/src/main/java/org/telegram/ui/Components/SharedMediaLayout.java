@@ -5404,7 +5404,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
                         // Bulk forward always hides the original sender (drop_author) - Manuel's default.
                         profileActivity.getSendMessagesHelper().forwardIdsInBatches(src, bulk, 0, did, true, topicId);
                     }
-                    android.widget.Toast.makeText(getContext(), "Forwarding " + bulk.length + " in batches of 100, sender hidden.", android.widget.Toast.LENGTH_LONG).show();
+                    // v4.40: no toast for a normal (non-locked) bulk forward.
                     fragment1.finishFragment();
                     return true;
                 }
