@@ -5397,6 +5397,12 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
                         // v4.39: honor the topic picked in the forward target - it was dropped,
                         // so a bulk forward always landed in General.
                         int topicId = (int) dids.get(a).topicId;
+                        // v4.41 diagnostic (test builds): show exactly which topic the picker
+                        // delivered and how it resolved - the forward landed in the wrong topic once.
+                        {
+                            TLRPC.TL_forumTopic pickedTopic = topicId != 0 ? org.telegram.messenger.MessagesController.getInstance(profileActivity.getCurrentAccount()).getTopicsController().findTopic(-did, topicId) : null;
+                            android.widget.Toast.makeText(getContext(), "Bulk forward: topic id " + topicId + (pickedTopic != null ? " = '" + pickedTopic.title + "'" : topicId != 0 ? " (title not loaded)" : " (none - General)"), android.widget.Toast.LENGTH_LONG).show();
+                        }
                         MessageObject topicTop = topicId != 0 ? SendMessagesHelper.topicRootMessage(profileActivity.getCurrentAccount(), did, topicId) : null;
                         if (message != null) {
                             profileActivity.getSendMessagesHelper().sendMessage(SendMessagesHelper.SendMessageParams.of(message.toString(), did, null, topicTop, null, true, null, null, null, true, 0, 0, null, false));

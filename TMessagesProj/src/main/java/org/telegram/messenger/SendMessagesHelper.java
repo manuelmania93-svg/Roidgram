@@ -2489,12 +2489,28 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             return null;
         }
         TLRPC.TL_forumTopic topic = MessagesController.getInstance(account).getTopicsController().findTopic(-peer, topMsgId);
-        if (topic == null || topic.topicStartMessage == null) {
-            return null;
+        if (topic != null && topic.topicStartMessage != null) {
+            MessageObject mo = new MessageObject(account, topic.topicStartMessage, false, false);
+            mo.isTopicMainMessage = true;
+            mo.replyToForumTopic = topic;
+            return mo;
         }
-        MessageObject mo = new MessageObject(account, topic.topicStartMessage, false, false);
+        // v4.41: a forum topic's id IS the message id of its creation service message (stock
+        // code uses topic.id as threadMessageId everywhere), so the root can be synthesized
+        // even when the topic is not loaded locally. Returning null here dropped the topic
+        // silently and the forward landed in General.
+        if (topic == null) {
+            MessagesController.getInstance(account).getTopicsController().loadTopics(-peer);
+        }
+        TLRPC.TL_message m = new TLRPC.TL_message();
+        m.id = topMsgId;
+        m.dialog_id = peer;
+        m.peer_id = MessagesController.getInstance(account).getPeer(peer);
+        MessageObject mo = new MessageObject(account, m, false, false);
         mo.isTopicMainMessage = true;
-        mo.replyToForumTopic = topic;
+        if (topic != null) {
+            mo.replyToForumTopic = topic;
+        }
         return mo;
     }
 

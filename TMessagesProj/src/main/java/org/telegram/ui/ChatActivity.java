@@ -37907,7 +37907,7 @@ public class ChatActivity extends BaseFragment implements
                     }
                 }
             }
-            final String diagText = "v4.7 forward picked: " + diagN + " msg, biggest file " + (diagBig / (1024 * 1024)) + " MB, targets " + (dids == null ? 0 : dids.size());
+            final String diagText = "v4.7 forward picked: " + diagN + " msg, biggest file " + (diagBig / (1024 * 1024)) + " MB, targets " + (dids == null ? 0 : dids.size()) + (dids != null && !dids.isEmpty() ? ", topic id " + dids.get(0).topicId : "");
             android.widget.Toast.makeText(getParentActivity() != null ? getParentActivity() : ApplicationLoader.applicationContext, diagText, android.widget.Toast.LENGTH_LONG).show();
         } catch (Throwable ignore) {
         }
