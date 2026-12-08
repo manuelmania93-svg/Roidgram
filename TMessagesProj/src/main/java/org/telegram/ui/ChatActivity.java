@@ -494,7 +494,6 @@ public class ChatActivity extends BaseFragment implements
     private int selectBetweenLoadQuery = -1;
     private int selectBetweenLastCursor = -1;
     private int selectBetweenRetries;
-    private int selectBetweenSparsePages;
     private final static int nkactionbarbtn_action_mode_other = 2002;
 
     private final static int nkheaderbtn_show_pinned = 2003;
@@ -21069,13 +21068,10 @@ public class ChatActivity extends BaseFragment implements
         req.peer = getMessagesController().getInputPeer(dialog_id);
         req.msg_id = (int) threadMessageId;
         req.offset_id = offsetId;
-        // Stock older-paging recipe (MessagesController load_type==1 for getReplies): offset_id =
-        // cursor, add_offset = -limit - 1. The old add_offset=0 ("pages toward older") was an
-        // unverified assumption - if the server reads 0 as "newer from cursor" the walk ends after
-        // the already-loaded pass, which is how a topic selection could stop at a round 1000.
-        // min_id stays unset (stock pages without it); ids <= begin are filtered below.
-        req.add_offset = -101;
+        // add_offset 0 pages toward OLDER ids (negative would load newer, see TopicWalkPlanner).
+        req.add_offset = 0;
         req.limit = 100;
+        req.min_id = selectBetweenBegin;
         getConnectionsManager().sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
             if (!selectBetweenLoading) {
                 selectBetweenFetching = false;
@@ -21123,35 +21119,17 @@ public class ChatActivity extends BaseFragment implements
             }
             selectBetweenRetries = 0;
             updateActionModeTitle();
-            // Sparse/deleted windows (empty page, only TL_messageEmpty, or a page that did not move
-            // the cursor older) no longer end the walk: hop one window older and keep going. The
-            // hop always approaches begin, so the walk still terminates.
-            final int nextOffset;
-            if (minId != Integer.MAX_VALUE && minId < offsetId) {
-                nextOffset = minId;
-                selectBetweenSparsePages = 0;
-            } else {
-                nextOffset = offsetId - 100;
-                selectBetweenSparsePages++;
-            }
-            if ((minId != Integer.MAX_VALUE && minId <= selectBetweenBegin + 1) || nextOffset <= selectBetweenBegin + 1) {
+            if (res.messages.isEmpty() || minId == Integer.MAX_VALUE || minId <= selectBetweenBegin + 1 || (minId >= offsetId && added == 0)) {
                 selectBetweenLoading = false;
                 selectBetweenFetching = false;
                 updateVisibleRows();
-                android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + (selectedMessagesIds[0].size() + selectedMessagesIds[1].size()) + ": range complete (ids " + selectBetweenBegin + " to " + selectBetweenEnd + ").", android.widget.Toast.LENGTH_LONG).show();
-                return;
-            }
-            if (selectBetweenSparsePages > 20) {
-                selectBetweenLoading = false;
-                selectBetweenFetching = false;
-                updateVisibleRows();
-                android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + (selectedMessagesIds[0].size() + selectedMessagesIds[1].size()) + ": stopped near id " + offsetId + " (long deleted/empty stretch; older messages may be missing).", android.widget.Toast.LENGTH_LONG).show();
+                android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + (selectedMessagesIds[0].size() + selectedMessagesIds[1].size()) + ": range complete.", android.widget.Toast.LENGTH_LONG).show();
                 return;
             }
             if (pages % 5 == 4) {
                 android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + (selectedMessagesIds[0].size() + selectedMessagesIds[1].size()) + " so far...", android.widget.Toast.LENGTH_SHORT).show();
             }
-            selectBetweenTopicStep(nextOffset, pages + 1);
+            selectBetweenTopicStep(minId, pages + 1);
         }));
     }
 
@@ -21201,7 +21179,6 @@ public class ChatActivity extends BaseFragment implements
             updateVisibleRows();
         }
         selectAllLoading = true;
-        selectBetweenSparsePages = 0;
         android.widget.Toast.makeText(ApplicationLoader.applicationContext, threadMessageId != 0 ? "Selecting all messages in this topic..." : "Selecting all messages in this chat...", android.widget.Toast.LENGTH_SHORT).show();
         selectAllStep(0, 0, 0, SystemClock.elapsedRealtime());
     }
@@ -21218,10 +21195,7 @@ public class ChatActivity extends BaseFragment implements
             r.peer = getMessagesController().getInputPeer(dialog_id);
             r.msg_id = (int) threadMessageId;
             r.offset_id = offsetId;
-            // Stock older-paging recipe (see selectBetweenTopicStep): offset_id = cursor,
-            // add_offset = -limit - 1. First page (offsetId 0) keeps add_offset 0 to start at the
-            // newest message.
-            r.add_offset = offsetId == 0 ? 0 : -101;
+            r.add_offset = 0; // older pages; a negative offset would load newer ids
             r.limit = 100;
             req = r;
         } else {
@@ -21284,26 +21258,10 @@ public class ChatActivity extends BaseFragment implements
             selectBetweenRetries = 0;
             updateActionModeTitle();
             int processedNow = processed + res.messages.size();
-            // Same sparse-window hardening as selectBetweenTopicStep: empty/deleted/stalled pages
-            // hop one window older instead of ending the walk.
-            final int nextOffset;
-            if (minId != Integer.MAX_VALUE && (offsetId == 0 || minId < offsetId)) {
-                nextOffset = minId;
-                selectBetweenSparsePages = 0;
-            } else {
-                nextOffset = offsetId - 100;
-                selectBetweenSparsePages++;
-            }
-            if (minId <= 1 || nextOffset <= 1) {
+            if (res.messages.isEmpty() || minId == Integer.MAX_VALUE || minId <= 1 || (offsetId != 0 && minId >= offsetId && added == 0)) {
                 selectAllLoading = false;
                 updateVisibleRows();
                 android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + (selectedMessagesIds[0].size() + selectedMessagesIds[1].size()) + ": all messages.", android.widget.Toast.LENGTH_LONG).show();
-                return;
-            }
-            if (selectBetweenSparsePages > 20) {
-                selectAllLoading = false;
-                updateVisibleRows();
-                android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + (selectedMessagesIds[0].size() + selectedMessagesIds[1].size()) + ": stopped near id " + offsetId + " (long deleted/empty stretch; older messages may be missing).", android.widget.Toast.LENGTH_LONG).show();
                 return;
             }
             if (pages % 5 == 4) {
@@ -21312,7 +21270,7 @@ public class ChatActivity extends BaseFragment implements
                 String eta = total > 0 && perMin > 0 ? ", about " + Math.max(1, (total - processedNow) / perMin + 1) + " min left" : "";
                 android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Selected " + (selectedMessagesIds[0].size() + selectedMessagesIds[1].size()) + " so far (" + perMin + "/min" + eta + ")", android.widget.Toast.LENGTH_SHORT).show();
             }
-            selectAllStep(nextOffset, pages + 1, processedNow, started);
+            selectAllStep(minId, pages + 1, processedNow, started);
         }));
     }
 
@@ -49007,7 +48965,6 @@ public class ChatActivity extends BaseFragment implements
             selectBetweenBegin = ids.get(0);
             selectBetweenEnd = ids.get(ids.size() - 1);
             selectBetweenLastCursor = -1;
-            selectBetweenSparsePages = 0;
             selectBetweenLoading = true;
             if (chatMode == 0 && threadMessageId != 0 && !DialogObject.isEncryptedDialog(dialog_id) && !selectBetweenFetching) {
                 // Forum topic / comment thread: the channel id-range fetch is not thread-scoped
