@@ -2515,9 +2515,18 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
     }
 
     public void forwardIdsInBatches(final long srcDialog, final int[] ids, final int from, final long peer, final boolean forwardFromMyName, final int topMsgId) {
+        forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, 0);
+    }
+
+    private void forwardIdsInBatches(final long srcDialog, final int[] ids, final int from, final long peer, final boolean forwardFromMyName, final int topMsgId, final int sentSoFar) {
         if (from >= ids.length) {
-            // v4.40: no completion toast for a normal (non-locked) forward - Manuel wants
-            // messages only for locked transfers.
+            // v4.43: ONE final count toast for a bulk forward so a shortfall is visible (his ask
+            // after "not all coming through"). No overlay, no per-chunk toasts (v4.40 stands).
+            final int total = ids.length;
+            AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext,
+                    sentSoFar >= total ? "Forwarded all " + total + "."
+                            : "Forwarded " + sentSoFar + " of " + total + " - " + (total - sentSoFar) + " did not go through (deleted or blocked).",
+                    android.widget.Toast.LENGTH_LONG).show());
             return;
         }
         final int to = Math.min(ids.length, from + 100);
@@ -2542,7 +2551,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                     final int waitSec = Math.max(1, Utilities.parseInt(error.text.substring("FLOOD_WAIT_".length())));
                     AndroidUtilities.runOnUIThread(() -> {
                         android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Telegram asks to wait " + waitSec + " s. Forwarding continues automatically.", android.widget.Toast.LENGTH_LONG).show();
-                        AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId), (waitSec + 1) * 1000L);
+                        AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, sentSoFar), (waitSec + 1) * 1000L);
                     });
                 } else {
                     AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Forwarding stopped at " + from + "/" + ids.length + " (error).", android.widget.Toast.LENGTH_LONG).show());
@@ -2563,7 +2572,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             }
             AndroidUtilities.runOnUIThread(() -> {
                 if (list.isEmpty()) {
-                    forwardIdsInBatches(srcDialog, ids, to, peer, forwardFromMyName, topMsgId);
+                    AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, to, peer, forwardFromMyName, topMsgId, sentSoFar), BULK_FORWARD_CHUNK_DELAY_MS);
                     return;
                 }
                 forwardChunkHook = ok -> {
@@ -2571,7 +2580,8 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                         AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Forwarding stopped at " + from + "/" + ids.length + " (error).", android.widget.Toast.LENGTH_LONG).show());
                         return;
                     }
-                    forwardIdsInBatches(srcDialog, ids, to, peer, forwardFromMyName, topMsgId);
+                    final int newTotal = sentSoFar + forwardChunkLastSent;
+                    AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, to, peer, forwardFromMyName, topMsgId, newTotal), BULK_FORWARD_CHUNK_DELAY_MS);
                 };
                 sendMessage(list, peer, forwardFromMyName, false, true, 0, topMsgId != 0 ? topicRootMessage(currentAccount, peer, topMsgId) : null, -1, 0);
                 forwardChunkHook = null;
@@ -2580,6 +2590,12 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
     }
 
     private Utilities.Callback<Boolean> forwardChunkHook;
+    // v4.43: how many messages the last forward chunk actually landed (server can forward fewer
+    // than requested without an error); read by the bulk walker for its final "sent X of Y".
+    private int forwardChunkLastSent;
+    // v4.43: bulk forward pacing (his ask: "much slower rate" - chunks fired back-to-back hit
+    // flood limits and lost messages). One 100-message chunk per delay + its own round trip.
+    private static final long BULK_FORWARD_CHUNK_DELAY_MS = 5000;
 
     private int sendForwardQueue(final ArrayList<MessageObject> all, final int from, final long peer, final boolean forwardFromMyName, final boolean hideCaption, final boolean notify, final int scheduleDate, final int scheduleRepeatPeriod, final MessageObject replyToTopMsg, final int video_timestamp, final long payStars, final long monoForumPeerId, final MessageSuggestionParams suggestionParams) {
         if (from >= all.size()) {
@@ -3202,6 +3218,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                                 });
                                 return;
                             }
+                            final int[] sentCountHolder = new int[1];
                             if (error == null) {
                                 SparseLongArray newMessagesByIds = new SparseLongArray();
                                 TLRPC.Updates updates = (TLRPC.Updates) response;
@@ -3351,6 +3368,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                                     getMessagesController().processUpdates(updates, false);
                                 }
                                 getStatsController().incrementSentItemsCount(ApplicationLoader.getCurrentNetworkType(), StatsController.TYPE_MESSAGES, sentCount);
+                                sentCountHolder[0] = sentCount;
                             } else {
                                 AndroidUtilities.runOnUIThread(() -> AlertsCreator.processError(currentAccount, error, null, req));
                             }
@@ -3375,6 +3393,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                                 });
                             }
                             if (chunkDone != null) {
+                                forwardChunkLastSent = sentCountHolder[0];
                                 final boolean chunkOk = error == null;
                                 AndroidUtilities.runOnUIThread(() -> chunkDone.run(chunkOk));
                             }
