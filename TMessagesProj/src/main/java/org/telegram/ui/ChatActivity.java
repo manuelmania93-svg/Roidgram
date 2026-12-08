@@ -15816,11 +15816,19 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private void forwardMessages(ArrayList<MessageObject> arrayList, boolean fromMyName, boolean hideCaption, boolean notify, int scheduleDate, long did, long payStars) {
+        forwardMessages(arrayList, fromMyName, hideCaption, notify, scheduleDate, did, payStars, null);
+    }
+
+    private void forwardMessages(ArrayList<MessageObject> arrayList, boolean fromMyName, boolean hideCaption, boolean notify, int scheduleDate, long did, long payStars, MessageObject targetTopic) {
         if (arrayList == null || arrayList.isEmpty()) {
             return;
         }
         final long targetDid = did == 0 ? dialog_id : did;
-        getSendMessagesHelper().sendMessage(arrayList, targetDid, fromMyName, hideCaption, notify, scheduleDate, 0, getThreadMessage(), -1, payStars, getSendMonoForumPeerId(), getSendMessageSuggestionParams());
+        // v4.39: the picked target topic wins. getThreadMessage() is THIS chat's thread -
+        // forwarding from here into another topic/chat with it sent everything to the wrong
+        // topic (or General).
+        MessageObject top = targetTopic != null ? targetTopic : (targetDid == dialog_id ? getThreadMessage() : null);
+        getSendMessagesHelper().sendMessage(arrayList, targetDid, fromMyName, hideCaption, notify, scheduleDate, 0, top, -1, payStars, getSendMonoForumPeerId(), getSendMessageSuggestionParams());
     }
 
     public void forwardMessagesExternally(ArrayList<MessageObject> arrayList, long did, boolean fromMyName, boolean hideCaption, boolean notify, int scheduleDate) {
@@ -37964,14 +37972,15 @@ public class ChatActivity extends BaseFragment implements
                 for (int a = 0; a < dids.size(); a++) {
                     final long did = dids.get(a).dialogId;
                     final Long price = prices == null ? (Long) 0L : prices.get(did);
+                    final MessageObject targetTopic = dids.get(a).topicId != 0 ? SendMessagesHelper.topicRootMessage(currentAccount, did, (int) dids.get(a).topicId) : null;
                     if (message != null && !NekoConfig.sendCommentAfterForward.Bool()) {
-                        SendMessagesHelper.SendMessageParams params = SendMessagesHelper.SendMessageParams.of(message.toString(), did, null, null, null, true, null, null, null, notify, scheduleDate, scheduleRepeatPeriod, null, false);
+                        SendMessagesHelper.SendMessageParams params = SendMessagesHelper.SendMessageParams.of(message.toString(), did, null, targetTopic, null, true, null, null, null, notify, scheduleDate, scheduleRepeatPeriod, null, false);
                         params.quick_reply_shortcut = quickReplyShortcut;
                         params.quick_reply_shortcut_id = getQuickReplyId();
                         params.payStars = price == null ? 0 : price;
                         getSendMessagesHelper().sendMessage(params);
                     }
-                    forwardMessages(fmessages, noForwardQuote, noForwardCaption, notify, scheduleDate, did, price == null ? 0 : price);
+                    forwardMessages(fmessages, noForwardQuote, noForwardCaption, notify, scheduleDate, did, price == null ? 0 : price, targetTopic);
                     // getSendMessagesHelper().sendMessage(fmessages, did, false, false, notify, scheduleDate, scheduleRepeatPeriod, null, -1, price == null ? 0 : price, getSendMonoForumPeerId(), getSendMessageSuggestionParams());
                     if (message != null && NekoConfig.sendCommentAfterForward.Bool()) {
                         final SendMessagesHelper.SendMessageParams params = SendMessagesHelper.SendMessageParams.of(message.toString(), did, null, null, null, true, null, null, null, notify, scheduleDate, scheduleRepeatPeriod, null, false);
