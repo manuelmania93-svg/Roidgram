@@ -2487,7 +2487,10 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                                     if (exportingChatUri == null) {
                                         path = AndroidUtilities.getPath(uri);
                                         if (!BuildVars.NO_SCOPED_STORAGE) {
-                                            path = MediaController.copyFileToCache(uri, "file");
+                                            // keep the real extension: a ".file" name makes an unparseable-codec
+                                            // video (HEVC/AV1) fall to the document path, which rejects app-cache files
+                                            String shareExt = type != null ? android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(type) : null;
+                                            path = MediaController.copyFileToCache(uri, shareExt != null ? shareExt : "file");
                                         }
                                         if (path != null) {
                                             if (path.startsWith("file:")) {
