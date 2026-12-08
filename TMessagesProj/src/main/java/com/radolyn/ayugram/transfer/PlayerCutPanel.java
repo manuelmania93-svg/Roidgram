@@ -570,6 +570,7 @@ public class PlayerCutPanel extends FrameLayout {
         final File out = new File(AndroidUtilities.getCacheDir(), "pcut_" + System.currentTimeMillis() + ".mp4");
         statusLine.setText(ex ? "Cutting " + fmtTime(s) + " - " + fmtTime(e) + " (Exact, re-encoding)..." : "Cutting " + fmtTime(s) + " - " + fmtTime(e) + " (Fast, lossless)...");
         new Thread(() -> {
+          try {
             String srcPath = path;
             String srcPathFailDetail = null;
             File rangeTmp = null;
@@ -646,6 +647,11 @@ public class PlayerCutPanel extends FrameLayout {
             final String fReason = reason;
             final long fSA = snappedA, fSB = snappedB;
             AndroidUtilities.runOnUIThread(() -> onCutDone(out, fOk, fReason, fSA, fSB, s, e));
+          } catch (Throwable t) {
+            // v4.39: never let a cut failure kill the app - report it in the panel instead.
+            final String crashReason = "cut crashed: " + t;
+            AndroidUtilities.runOnUIThread(() -> onCutDone(out, false, crashReason, -1, -1, s, e));
+          }
         }, "player-cut").start();
     }
 

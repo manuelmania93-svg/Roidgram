@@ -308,7 +308,7 @@ public class LosslessVideoSplitter {
                 out.delete();
             }
             return r;
-        } catch (Exception e) {
+        } catch (Throwable e) {
             r.reason = "cut failed: " + e;
             out.delete();
             return r;

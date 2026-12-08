@@ -18634,6 +18634,15 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         }
         File f = FileLoader.getInstance(currentAccount).getPathToMessage(currentMessageObject.messageOwner);
         boolean haveFile = f != null && f.exists();
+        // Roidgram v4.39: a partially downloaded / still-streaming video already exists on disk.
+        // Cutting it fed truncated bytes to the muxer and the app closed. Treat a file shorter
+        // than the document size as missing, so the cut uses the range/full-download path instead.
+        if (haveFile) {
+            TLRPC.Document cutDoc = currentMessageObject.getDocument();
+            if (cutDoc != null && cutDoc.size > 0 && f.length() < cutDoc.size) {
+                haveFile = false;
+            }
+        }
         // Roidgram v4.33: with the opt-in partial-download switch (Locked transfers > Custom cut)
         // ON, the cut panel also opens for a video that is not on the phone yet - on Cut it
         // fetches only the cut range (v4.31 RangeCutDownloader) and falls back to a full
