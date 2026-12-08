@@ -7909,6 +7909,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
     private int bulkCount;
     private long bulkDialogId;
     private int bulkRetries;
+    private int bulkStalls;
     private long bulkStartTime;
     private int bulkStartCount;
     private AlertDialog bulkProgressDialog;
@@ -7926,6 +7927,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
         bulkIds = new int[8192];
         bulkDialogId = dialog_id;
         bulkRetries = 0;
+        bulkStalls = 0;
         bulkLoading = true;
         for (int a = 0; a < 2; a++) {
             for (int b = 0; b < selectedFiles[a].size(); b++) {
@@ -8015,10 +8017,22 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
                     bulkAdd(m.id);
                 }
             }
-            if (res.messages.isEmpty() || lastId == 0 || (offsetId != 0 && lastId >= offsetId)) {
+            if (res.messages.isEmpty() || lastId == 0) {
                 finishBulkSelect(null);
                 return;
             }
+            if (offsetId != 0 && lastId >= offsetId) {
+                // v4.39: a page that did not move older is a stall, not the end of the
+                // history - retry a few times, then say honestly that the selection is
+                // partial instead of claiming "Selected all".
+                if (++bulkStalls <= 5) {
+                    AndroidUtilities.runOnUIThread(() -> bulkLoadPage(tab, offsetId, total), 1500L);
+                } else {
+                    finishBulkSelect("Stopped early at " + bulkCount + " (paging stalled). Forward sends only these.");
+                }
+                return;
+            }
+            bulkStalls = 0;
             if (bulkProgressDialog != null) {
                 bulkProgressDialog.setMessage(bulkProgressText(total));
             }
