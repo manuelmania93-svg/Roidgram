@@ -690,6 +690,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
     private MediaPage[] mediaPages = new MediaPage[2];
     private ActionBarMenuItem deleteItem;
     private ActionBarMenuItem dedupeItem;
+    private ActionBarMenuItem lastRunItem;
     @Nullable
     public ActionBarMenuItem searchItemIcon;
     @Nullable
@@ -1558,6 +1559,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
     private final static int forward = 100;
     private final static int forward_noquote = 1001;
     private final static int dedupe_count = 1002;
+    private final static int last_run = 1003;
     private final static int delete = 101;
     private final static int gotochat = 102;
     private final static int pin = 103;
@@ -2266,6 +2268,14 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
                 actionModeLayout.addView(dedupeItem, new LinearLayout.LayoutParams(dp(54), ViewGroup.LayoutParams.MATCH_PARENT));
                 actionModeViews.add(dedupeItem);
                 dedupeItem.setOnClickListener(v -> onActionBarItemClick(v, dedupe_count));
+
+                lastRunItem = new ActionBarMenuItem(context, null, getThemedColor(Theme.key_actionBarActionModeDefaultSelector), getThemedColor(Theme.key_actionBarActionModeDefaultIcon), false);
+                lastRunItem.setIcon(R.drawable.msg_stats);
+                lastRunItem.setContentDescription("Show last bulk forward run report");
+                lastRunItem.setDuplicateParentStateEnabled(false);
+                actionModeLayout.addView(lastRunItem, new LinearLayout.LayoutParams(dp(54), ViewGroup.LayoutParams.MATCH_PARENT));
+                actionModeViews.add(lastRunItem);
+                lastRunItem.setOnClickListener(v -> onActionBarItemClick(v, last_run));
 
                 forwardItem = new ActionBarMenuItem(context, null, getThemedColor(Theme.key_actionBarActionModeDefaultSelector), getThemedColor(Theme.key_actionBarActionModeDefaultIcon), false);
                 forwardItem.setIcon(R.drawable.msg_forward);
@@ -5366,6 +5376,9 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
         } else if (id == dedupe_count) {
             runDuplicateCount();
             return;
+        } else if (id == last_run) {
+            showLastRunReport();
+            return;
         } else if (id == forward || id == forward_noquote) {
             if (userInfo != null) {
                 if (profileActivity.getMessagesController().isUserNoForwards(userInfo)) {
@@ -8089,6 +8102,27 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
 
     // v4.47: dry-run duplicate count over this chat's media. COUNT ONLY - nothing is deleted.
     // Deletion ships separately after he says yes to the shown count.
+    // v4.48: show the persisted record of the last bulk forward run (copyable for support).
+    private void showLastRunReport() {
+        android.content.Context ctx = getContext();
+        if (ctx == null) {
+            return;
+        }
+        final String report = SendMessagesHelper.getBulkRunReport();
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx, resourcesProvider);
+        b.setTitle("Last bulk forward run");
+        b.setMessage(report);
+        b.setPositiveButton("Copy", (d, w) -> {
+            try {
+                android.content.ClipboardManager cm = (android.content.ClipboardManager) ApplicationLoader.applicationContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("bulk run", report));
+                android.widget.Toast.makeText(ctx, "Copied.", android.widget.Toast.LENGTH_SHORT).show();
+            } catch (Throwable ignore) {}
+        });
+        b.setNegativeButton(getString(R.string.Close), null);
+        b.show();
+    }
+
     private void runDuplicateCount() {
         final ArrayList<TLRPC.Message> collect = new ArrayList<>();
         android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Counting duplicates (scanning media)...", android.widget.Toast.LENGTH_SHORT).show();

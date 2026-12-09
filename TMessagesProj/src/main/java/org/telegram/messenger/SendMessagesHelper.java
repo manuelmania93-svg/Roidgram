@@ -2653,6 +2653,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         bulkForwardChunkDelayMs = BULK_FORWARD_CHUNK_DELAY_MIN_MS;
         bulkForwardDedupe = dedupe;
         bulkForwardSkipped = 0;
+        bulkRunBegin(ids.length - from, srcDialog, peer, dedupe != null, dedupe != null ? dedupe.mediaScanned : 0);
         forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, 0, 0);
     }
 
@@ -2686,6 +2687,58 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         }
     }
 
+    // v4.48: persisted record of the last bulk forward run, for "where did my 8000 go" debugging.
+    // Written to SharedPreferences as the walk goes; a record still marked running when no walk is
+    // active means the app was killed or crashed mid-run. Viewable from the bulk action mode.
+    private static final String BULK_RUN_PREF = "roidgram_bulk_forward_run";
+    private static boolean bulkForwardWalkActive;
+
+    private static android.content.SharedPreferences bulkRunPrefs() {
+        return ApplicationLoader.applicationContext.getSharedPreferences(BULK_RUN_PREF, android.content.Context.MODE_PRIVATE);
+    }
+
+    private void bulkRunBegin(final int total, final long src, final long dst, final boolean dedupeOn, final int dedupeSize) {
+        try {
+            bulkForwardWalkActive = true;
+            String prev = bulkRunPrefs().getString("state", null);
+            final String prevNote = "running".equals(prev) ? "NOTE: the previous run never finished (app killed or crashed).\n" : "";
+            final String line = prevNote + "START " + new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(new java.util.Date())
+                    + " | total=" + total + " | dedupe=" + (dedupeOn ? "on (" + dedupeSize + " media in target)" : "off") + "\n";
+            bulkRunPrefs().edit().putString("state", "running").putString("log", line).apply();
+        } catch (Throwable ignore) {}
+    }
+
+    private void bulkRunNote(final String note) {
+        try {
+            android.content.SharedPreferences p = bulkRunPrefs();
+            p.edit().putString("log", p.getString("log", "") + note + "\n").apply();
+        } catch (Throwable ignore) {}
+    }
+
+    private void bulkRunEnd(final String reason) {
+        try {
+            bulkForwardWalkActive = false;
+            android.content.SharedPreferences p = bulkRunPrefs();
+            p.edit().putString("state", "ended").putString("log", p.getString("log", "") + "END: " + reason + "\n").apply();
+        } catch (Throwable ignore) {}
+    }
+
+    public static String getBulkRunReport() {
+        try {
+            android.content.SharedPreferences p = bulkRunPrefs();
+            String log = p.getString("log", null);
+            if (log == null) {
+                return "No bulk forward run recorded yet.";
+            }
+            if ("running".equals(p.getString("state", null)) && !bulkForwardWalkActive) {
+                log += "END: none - the app was killed or crashed mid-run.\n";
+            }
+            return log;
+        } catch (Throwable t) {
+            return "No bulk forward run recorded yet.";
+        }
+    }
+
     private void forwardIdsInBatches(final long srcDialog, final int[] ids, final int from, final long peer, final boolean forwardFromMyName, final int topMsgId, final int sentSoFar) {
         forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, sentSoFar, 0);
     }
@@ -2704,6 +2757,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             } else {
                 finalText = "Forwarded " + sentSoFar + " of " + total + " - " + (total - sentSoFar - skipped) + " did not go through (deleted or blocked)." + skipNote;
             }
+            bulkRunEnd(finalText);
             AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, finalText, android.widget.Toast.LENGTH_LONG).show());
             return;
         }
@@ -2728,6 +2782,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                 if (error.text != null && error.text.startsWith("FLOOD_WAIT_")) {
                     final int waitSec = Math.max(1, Utilities.parseInt(error.text.substring("FLOOD_WAIT_".length())));
                     noteBulkForwardFlood();
+                    bulkRunNote("flood wait " + waitSec + "s at " + from + "/" + ids.length);
                     AndroidUtilities.runOnUIThread(() -> {
                         android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Telegram asks to wait " + waitSec + " s. Forwarding continues automatically.", android.widget.Toast.LENGTH_LONG).show();
                         AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, sentSoFar), (waitSec + 1) * 1000L);
@@ -2739,6 +2794,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                     AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, sentSoFar, errRetries + 1), delaySec * 1000L);
                 } else {
                     releaseBulkForwardWakeLock();
+                    bulkRunEnd("stopped at " + from + "/" + ids.length + " (fetch error, retried)");
                     AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Forwarding stopped at " + from + "/" + ids.length + " (error, retried).", android.widget.Toast.LENGTH_LONG).show());
                 }
                 return;
@@ -2755,16 +2811,20 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                 m.dialog_id = srcDialog;
                 list.add(new MessageObject(currentAccount, m, false, false));
             }
+            int chunkSkipped = 0;
             if (bulkForwardDedupe != null) {
                 for (int i = list.size() - 1; i >= 0; i--) {
                     if (bulkForwardDedupe.matches(list.get(i))) {
                         list.remove(i);
                         bulkForwardSkipped++;
+                        chunkSkipped++;
                     }
                 }
             }
+            final int chunkSkippedFinal = chunkSkipped;
             AndroidUtilities.runOnUIThread(() -> {
                 if (list.isEmpty()) {
+                    bulkRunNote("chunk " + (from / 100 + 1) + ": nothing usable (" + chunkSkippedFinal + " skipped, rest deleted)");
                     AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, to, peer, forwardFromMyName, topMsgId, sentSoFar), bulkForwardChunkDelayMs);
                     return;
                 }
@@ -2775,10 +2835,12 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                             AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, sentSoFar, errRetries + 1), delaySec * 1000L);
                         } else {
                             releaseBulkForwardWakeLock();
+                            bulkRunEnd("stopped at " + from + "/" + ids.length + " (send error, retried)");
                             AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Forwarding stopped at " + from + "/" + ids.length + " (error, retried).", android.widget.Toast.LENGTH_LONG).show());
                         }
                         return;
                     }
+                    bulkRunNote("chunk " + (from / 100 + 1) + ": forwarded=" + forwardChunkLastSent + " skipped=" + chunkSkippedFinal);
                     final int newTotal = sentSoFar + forwardChunkLastSent;
                     noteBulkForwardSuccess();
                     AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, to, peer, forwardFromMyName, topMsgId, newTotal), bulkForwardChunkDelayMs);
