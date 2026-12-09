@@ -9892,7 +9892,7 @@ public class MessagesController extends BaseController implements NotificationCe
     // deletes end with ONE toast stating the real count so a shortfall is visible.
     private static final long BULK_DELETE_CHUNK_DELAY_MS = 2000;
 
-    private void sendDeleteChunks(final long dialogId, final int channelId, final boolean forAll, final ArrayList<Integer> ids, final int from, final int deletedSoFar) {
+    private void sendDeleteChunks(final long dialogId, final long channelId, final boolean forAll, final ArrayList<Integer> ids, final int from, final int deletedSoFar) {
         if (from >= ids.size()) {
             if (ids.size() > 200) {
                 final int total = ids.size();
