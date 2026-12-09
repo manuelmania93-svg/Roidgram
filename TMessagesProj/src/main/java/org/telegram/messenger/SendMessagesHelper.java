@@ -2626,7 +2626,8 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                 }
                 return;
             }
-            AndroidUtilities.runOnUIThread(() -> collectTargetMedia(dialogId, dedupe, collect, filterPass, lastId, 0, done), 350L);
+            final int nextOffsetId = lastId;
+            AndroidUtilities.runOnUIThread(() -> collectTargetMedia(dialogId, dedupe, collect, filterPass, nextOffsetId, 0, done), 350L);
         }));
     }
 
