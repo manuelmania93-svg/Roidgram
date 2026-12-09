@@ -86,37 +86,48 @@ def run_forward(sim, ids, server, dedupe=None):
 
 # ---------------- DELETE (v4.44 sendDeleteChunks) ----------------
 # server.delete(chunk) -> ('ok',) | ('flood', sec) | ('err', text)
-def run_delete(sim, ids, server):
-    rec = {'chunks': 0}
-    in_flight = {'n': 0}
+# ---------------- DELETE (v4.48 sendDeleteChunks) ----------------
+# server.delete(chunk, idx) -> ('ok', pts_count) | ('flood', sec) | ('err', code)
+# v4.48: the WHOLE remaining tail is persisted as one remainder task before each chunk;
+# a kill (kill_at_call) loses only the in-memory chain; non-flood errors KEEP the remainder.
+def run_delete(sim, ids, server, kill_at_call=None):
+    rec = {'chunks': 0, 'calls': 0, 'remainder': None}
     def walk(frm, deletedSoFar):
+        rec['calls'] += 1
         if frm >= len(ids):
+            rec['remainder'] = None
+            sim.pending_tasks -= 1       # remainder task removed at the end
+            sim.wakelock -= 1
             if len(ids) > 200:
                 total = len(ids)
                 sim.toast("Deleted %d messages." % total if deletedSoFar >= total
-                          else "Deleted %d of %d - %d could not be deleted." % (deletedSoFar, total, total - deletedSoFar))
+                          else "Deleted about %d of %d - the rest stays on the server." % (deletedSoFar, total))
             return
+        if frm == 0:
+            sim.wakelock += 1
+        if rec['remainder'] is None:
+            sim.pending_tasks += 1       # createPendingTask (later persists replace it: net 1)
+        rec['remainder'] = ids[frm:]     # fresh remainder persisted BEFORE the chunk (old one replaced)
+        if kill_at_call is not None and rec['calls'] == kill_at_call:
+            sim.killed = True
+            return                       # app dies with the request in flight; remainder survives
         to = min(len(ids), frm + CHUNK)
         chunk = ids[frm:to]
         rec['chunks'] += 1
-        sim.pending_tasks += 1           # createPendingTask
-        assert in_flight['n'] == 0, "two delete chunks in flight at once"
-        in_flight['n'] += 1
         r = server.delete(chunk, frm // CHUNK)
-        in_flight['n'] -= 1
         if r[0] == 'flood':
             sim.toast("Telegram asks to wait %d s. Deleting continues automatically." % r[1])
             sim.delays.append(r[1] + 1)
             walk(frm, deletedSoFar)
             return
         if r[0] == 'ok':
-            sim.pending_tasks -= 1       # removePendingTask on success
-            sim.deleted_ids.extend(chunk)
+            sim.deleted_ids.extend(chunk[:r[1]])
             sim.delays.append(2)
-            walk(to, deletedSoFar + len(chunk))
-        else:
-            sim.pending_tasks -= 1       # removePendingTask on error
-            sim.toast("Deleted %d of %d - stopped (%s). The rest is still on the server." % (deletedSoFar, len(ids), r[1]))
+            walk(to, deletedSoFar + r[1])   # v4.48: count pts_count, not chunk.size()
+            return
+        # non-flood error: remainder KEPT (v4.48), wake lock released, honest toast
+        sim.wakelock -= 1
+        sim.toast("Deleted %d of %d - stopped (%s). The rest is still on the server and continues on the next app start." % (deletedSoFar, len(ids), r[1]))
     walk(0, 0)
     return rec
 
@@ -202,7 +213,7 @@ def check(name, cond, detail=""):
 class CleanServer:
     def fetch(self, chunk, ci): return ('ok', chunk)
     def forward(self, lst, ci): return ('landed', len(lst))
-    def delete(self, chunk, ci): return ('ok',)
+    def delete(self, chunk, ci): return ('ok', len(chunk))
     def key_of(self, i): return i
 
 # F1 clean 8000
@@ -277,15 +288,15 @@ class DelFlood5(CleanServer):
     def __init__(self): self.done = False
     def delete(self, chunk, ci):
         if ci == 5 and not self.done: self.done = True; return ('flood', 2)
-        return ('ok',)
+        return ('ok', len(chunk))
 s = Sim(); r = run_delete(s, ids(8000), DelFlood5())
 check("D2 flood wait recovers", s.toasts[-1] == "Deleted 8000 messages." and any("wait 2 s" in t for t in s.toasts), "")
 
 # D3 hard error at chunk 30
 class DelErr30(CleanServer):
-    def delete(self, chunk, ci): return ('err', 'MESSAGE_ID_INVALID') if ci == 30 else ('ok',)
+    def delete(self, chunk, ci): return ('err', 'MESSAGE_ID_INVALID') if ci == 30 else ('ok', len(chunk))
 s = Sim(); r = run_delete(s, ids(8000), DelErr30())
-check("D3 hard error keeps remainder on server", s.toasts[-1] == "Deleted 3000 of 8000 - stopped (MESSAGE_ID_INVALID). The rest is still on the server." and s.pending_tasks == 0 and len(s.deleted_ids) == 3000,
+check("D3 hard error keeps remainder for next start", s.toasts[-1] == "Deleted 3000 of 8000 - stopped (MESSAGE_ID_INVALID). The rest is still on the server and continues on the next app start." and s.pending_tasks == 1 and len(s.deleted_ids) == 3000 and r['remainder'] == ids(8000)[3000:],
       s.toasts[-1])
 
 # D4 small delete 150 -> no final toast
@@ -426,3 +437,43 @@ check("DUP1 dry-run counts groups and newer copies", g == 4 and e == 4, "groups=
 
 fails = [n for n, c, _ in results if not c]
 print("\n%d/%d scenarios passed" % (len(results) - len(fails), len(results)))
+
+
+class DelServer:
+    def __init__(self, script): self.script = script
+    def delete(self, chunk, idx):
+        s = self.script.pop(idx, ('ok', len(chunk)))  # one-shot per chunk
+        return ('ok', len(chunk)) if s == 'ok' else s
+
+def test_v448_delete():
+    ids = list(range(1, 351))  # 350 ids -> 4 chunks (100,100,100,50)
+
+    # D48a clean run: all deleted, remainder cleared, wakelock balanced, full-count toast
+    sim = Sim(); rem = run_delete(sim, ids, DelServer({}))['remainder']
+    assert sim.deleted_ids == ids and rem is None and sim.wakelock == 0
+    assert sim.toasts[-1] == "Deleted 350 messages."
+
+    # D48b kill after 2 chunks: remainder holds the unsent tail; resume deletes it
+    sim = Sim(); rem = run_delete(sim, ids, DelServer({}), kill_at_call=3)['remainder']
+    assert sim.killed and rem == ids[200:] and len(sim.deleted_ids) == 200
+    sim2 = Sim(); rem2 = run_delete(sim2, rem, DelServer({}))['remainder']
+    assert sim2.deleted_ids == ids[200:] and rem2 is None and sim2.wakelock == 0
+    # 150 < 200: no summary toast on the resume run by design
+
+    # D48c non-flood error on chunk 2: remainder KEPT incl. failed chunk, honest toast, lock released
+    sim = Sim(); rem = run_delete(sim, ids, DelServer({1: ('err', 'MESSAGE_ID_INVALID')}))['remainder']
+    assert rem == ids[100:] and sim.wakelock == 0
+    assert "continues on the next app start" in sim.toasts[-1] and "100 of 350" in sim.toasts[-1]
+
+    # D48d pts_count honesty: server affects fewer than requested
+    sim = Sim(); rem = run_delete(sim, ids, DelServer({0: ('ok', 80), 1: ('ok', 80), 2: ('ok', 80)}))['remainder']
+    assert sim.toasts[-1] == "Deleted about 290 of 350 - the rest stays on the server."
+
+    # D48e flood on chunk 1: waited, retried, completes
+    sim = Sim(); rem = run_delete(sim, ids, DelServer({1: ('flood', 5)}))['remainder']
+    assert 6 in sim.delays and rem is None and sim.deleted_ids == ids and sim.wakelock == 0
+
+    print("v4.48 delete: 5/5")
+
+
+test_v448_delete()

@@ -9745,6 +9745,30 @@ public class MessagesController extends BaseController implements NotificationCe
             return;
         }
 
+        // v4.48: a replayed remainder task (app restarted mid bulk delete) holds the WHOLE
+        // remaining id list. Route it back through the chunked path instead of one giant request.
+        if (taskRequest != null && !scheduled && !quickReplies && !welcomeMessages) {
+            ArrayList<Integer> replayIds = null;
+            boolean replayForAll = true;
+            long replayChannelId = 0;
+            if (taskRequest instanceof TLRPC.TL_channels_deleteMessages) {
+                TLRPC.TL_channels_deleteMessages r = (TLRPC.TL_channels_deleteMessages) taskRequest;
+                replayIds = r.id;
+                replayChannelId = r.channel.channel_id;
+            } else if (taskRequest instanceof TLRPC.TL_messages_deleteMessages) {
+                TLRPC.TL_messages_deleteMessages r = (TLRPC.TL_messages_deleteMessages) taskRequest;
+                replayIds = r.id;
+                replayForAll = r.revoke;
+            }
+            if (replayIds != null && replayIds.size() > 100) {
+                if (taskId != 0) {
+                    getMessagesStorage().removePendingTask(taskId);
+                }
+                sendDeleteChunks(dialogId, replayChannelId, replayForAll, new ArrayList<>(replayIds), 0, 0);
+                return;
+            }
+        }
+
         // v4.44: a bulk server delete went out as ONE request holding every id (8000+ ids) with
         // no FLOOD_WAIT handling and no error surfaced - a failed or partial request left the
         // messages deleted locally but alive on the server. Chunk it instead (same 100-id size
@@ -9887,22 +9911,94 @@ public class MessagesController extends BaseController implements NotificationCe
         }
     }
 
-    // v4.44: server-side bulk delete in 100-id chunks, serialized, FLOOD_WAIT-aware, each chunk
-    // persisted as its own pending task (same crash recovery as the old single request). Large
-    // deletes end with ONE toast stating the real count so a shortfall is visible.
+    // v4.48: server-side bulk delete in 100-id chunks, serialized, FLOOD_WAIT-aware. The WHOLE
+    // remaining id list (not only the in-flight chunk) is persisted as one pending task, rewritten
+    // after every successful chunk: a kill or crash mid-delete resumes on the next app start instead
+    // of silently leaving the tail alive on the server (messages were already gone locally). A wake
+    // lock keeps the chain alive on aggressive ROMs. A non-flood error KEEPS the remainder task, so
+    // the next app start retries the rest. The final toast counts what the server actually affected.
     private static final long BULK_DELETE_CHUNK_DELAY_MS = 2000;
 
+    private static android.os.PowerManager.WakeLock bulkDeleteWakeLock;
+
+    private static void acquireBulkDeleteWakeLock() {
+        try {
+            if (bulkDeleteWakeLock == null) {
+                android.os.PowerManager pm = (android.os.PowerManager) ApplicationLoader.applicationContext.getSystemService(android.content.Context.POWER_SERVICE);
+                bulkDeleteWakeLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "roidgram:bulkDelete");
+                bulkDeleteWakeLock.setReferenceCounted(false);
+            }
+            if (!bulkDeleteWakeLock.isHeld()) {
+                bulkDeleteWakeLock.acquire(2 * 60 * 60 * 1000L); // 2 h safety cap
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+    }
+
+    private static void releaseBulkDeleteWakeLock() {
+        try {
+            if (bulkDeleteWakeLock != null && bulkDeleteWakeLock.isHeld()) {
+                bulkDeleteWakeLock.release();
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+    }
+
+    private long persistDeleteRemainder(final long dialogId, final long channelId, final boolean forAll, final ArrayList<Integer> ids, final int from) {
+        try {
+            final TLObject remainder;
+            final ArrayList<Integer> rest = new ArrayList<>(ids.subList(from, ids.size()));
+            if (channelId != 0) {
+                TLRPC.TL_channels_deleteMessages r = new TLRPC.TL_channels_deleteMessages();
+                r.id = rest;
+                r.channel = getInputChannel(channelId);
+                remainder = r;
+            } else {
+                TLRPC.TL_messages_deleteMessages r = new TLRPC.TL_messages_deleteMessages();
+                r.id = rest;
+                r.revoke = forAll;
+                remainder = r;
+            }
+            NativeByteBuffer data = new NativeByteBuffer(12 + remainder.getObjectSize());
+            data.writeInt32(24);
+            data.writeInt64(dialogId);
+            remainder.serializeToStream(data);
+            return getMessagesStorage().createPendingTask(data);
+        } catch (Throwable t) {
+            FileLog.e(t);
+            return 0;
+        }
+    }
+
     private void sendDeleteChunks(final long dialogId, final long channelId, final boolean forAll, final ArrayList<Integer> ids, final int from, final int deletedSoFar) {
+        sendDeleteChunks(dialogId, channelId, forAll, ids, from, deletedSoFar, 0);
+    }
+
+    private void sendDeleteChunks(final long dialogId, final long channelId, final boolean forAll, final ArrayList<Integer> ids, final int from, final int deletedSoFar, final long remainderTaskId) {
         if (from >= ids.size()) {
+            if (remainderTaskId != 0) {
+                getMessagesStorage().removePendingTask(remainderTaskId);
+            }
+            releaseBulkDeleteWakeLock();
             if (ids.size() > 200) {
                 final int total = ids.size();
                 AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext,
                         deletedSoFar >= total ? "Deleted " + total + " messages."
-                                : "Deleted " + deletedSoFar + " of " + total + " - " + (total - deletedSoFar) + " could not be deleted.",
+                                : "Deleted about " + deletedSoFar + " of " + total + " - the rest stays on the server.",
                         android.widget.Toast.LENGTH_LONG).show());
             }
             return;
         }
+        if (from == 0) {
+            acquireBulkDeleteWakeLock();
+        }
+        final long freshRest = persistDeleteRemainder(dialogId, channelId, forAll, ids, from);
+        if (freshRest != 0 && remainderTaskId != 0) {
+            getMessagesStorage().removePendingTask(remainderTaskId);
+        }
+        final long restTask = freshRest != 0 ? freshRest : remainderTaskId;
         final int to = Math.min(ids.size(), from + 100);
         final ArrayList<Integer> chunk = new ArrayList<>(ids.subList(from, to));
         final TLObject req;
@@ -9917,23 +10013,12 @@ public class MessagesController extends BaseController implements NotificationCe
             r.revoke = forAll;
             req = r;
         }
-        long newTaskId = 0;
-        try {
-            NativeByteBuffer data = new NativeByteBuffer(12 + req.getObjectSize());
-            data.writeInt32(24);
-            data.writeInt64(dialogId);
-            req.serializeToStream(data);
-            newTaskId = getMessagesStorage().createPendingTask(data);
-        } catch (Exception e) {
-            FileLog.e(e);
-        }
-        final long taskId = newTaskId;
         getConnectionsManager().sendRequest(req, (response, error) -> {
             if (error != null && error.text != null && error.text.startsWith("FLOOD_WAIT_")) {
                 final int waitSec = Math.max(1, Utilities.parseInt(error.text.substring("FLOOD_WAIT_".length())));
                 AndroidUtilities.runOnUIThread(() -> {
                     android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Telegram asks to wait " + waitSec + " s. Deleting continues automatically.", android.widget.Toast.LENGTH_LONG).show();
-                    AndroidUtilities.runOnUIThread(() -> sendDeleteChunks(dialogId, channelId, forAll, ids, from, deletedSoFar), (waitSec + 1) * 1000L);
+                    AndroidUtilities.runOnUIThread(() -> sendDeleteChunks(dialogId, channelId, forAll, ids, from, deletedSoFar, restTask), (waitSec + 1) * 1000L);
                 });
                 return;
             }
@@ -9944,17 +10029,13 @@ public class MessagesController extends BaseController implements NotificationCe
                 } else {
                     processNewDifferenceParams(-1, res.pts, -1, res.pts_count);
                 }
-                if (taskId != 0) {
-                    getMessagesStorage().removePendingTask(taskId);
-                }
-                AndroidUtilities.runOnUIThread(() -> sendDeleteChunks(dialogId, channelId, forAll, ids, to, deletedSoFar + chunk.size()), BULK_DELETE_CHUNK_DELAY_MS);
+                AndroidUtilities.runOnUIThread(() -> sendDeleteChunks(dialogId, channelId, forAll, ids, to, deletedSoFar + res.pts_count, restTask), BULK_DELETE_CHUNK_DELAY_MS);
             } else {
-                if (taskId != 0) {
-                    getMessagesStorage().removePendingTask(taskId);
-                }
+                // v4.48: KEEP the remainder task (restTask) so the next app start retries the rest.
+                releaseBulkDeleteWakeLock();
                 final int done = deletedSoFar;
                 AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext,
-                        "Deleted " + done + " of " + ids.size() + " - stopped (" + error.text + "). The rest is still on the server.",
+                        "Deleted " + done + " of " + ids.size() + " - stopped (" + error.text + "). The rest is still on the server and continues on the next app start.",
                         android.widget.Toast.LENGTH_LONG).show());
             }
         });
