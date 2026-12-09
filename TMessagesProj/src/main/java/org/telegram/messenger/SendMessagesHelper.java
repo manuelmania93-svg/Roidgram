@@ -2515,11 +2515,46 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
     }
 
     public void forwardIdsInBatches(final long srcDialog, final int[] ids, final int from, final long peer, final boolean forwardFromMyName, final int topMsgId) {
-        forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, 0);
+        // v4.45: hold a wake lock for the walk - an 8k run takes minutes and screen-off/Doze
+        // request stalls were silently killing it mid-way.
+        acquireBulkForwardWakeLock();
+        forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, 0, 0);
+    }
+
+    private static android.os.PowerManager.WakeLock bulkForwardWakeLock;
+
+    private static void acquireBulkForwardWakeLock() {
+        try {
+            if (bulkForwardWakeLock == null) {
+                android.os.PowerManager pm = (android.os.PowerManager) ApplicationLoader.applicationContext.getSystemService(android.content.Context.POWER_SERVICE);
+                bulkForwardWakeLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "roidgram:bulkForward");
+                bulkForwardWakeLock.setReferenceCounted(false);
+            }
+            if (!bulkForwardWakeLock.isHeld()) {
+                bulkForwardWakeLock.acquire(2 * 60 * 60 * 1000L); // 2 h safety cap
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static void releaseBulkForwardWakeLock() {
+        try {
+            if (bulkForwardWakeLock != null && bulkForwardWakeLock.isHeld()) {
+                bulkForwardWakeLock.release();
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
     }
 
     private void forwardIdsInBatches(final long srcDialog, final int[] ids, final int from, final long peer, final boolean forwardFromMyName, final int topMsgId, final int sentSoFar) {
+        forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, sentSoFar, 0);
+    }
+
+    private void forwardIdsInBatches(final long srcDialog, final int[] ids, final int from, final long peer, final boolean forwardFromMyName, final int topMsgId, final int sentSoFar, final int errRetries) {
         if (from >= ids.length) {
+            releaseBulkForwardWakeLock();
             // v4.43: ONE final count toast for a bulk forward so a shortfall is visible (his ask
             // after "not all coming through"). No overlay, no per-chunk toasts (v4.40 stands).
             final int total = ids.length;
@@ -2553,8 +2588,14 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                         android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Telegram asks to wait " + waitSec + " s. Forwarding continues automatically.", android.widget.Toast.LENGTH_LONG).show();
                         AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, sentSoFar), (waitSec + 1) * 1000L);
                     });
+                } else if (errRetries < 3) {
+                    // v4.45: transient fetch errors (timeouts, network stalls) retry with backoff
+                    // instead of killing an 8-minute walk on one hiccup.
+                    final int delaySec = (errRetries + 1) * 15;
+                    AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, sentSoFar, errRetries + 1), delaySec * 1000L);
                 } else {
-                    AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Forwarding stopped at " + from + "/" + ids.length + " (error).", android.widget.Toast.LENGTH_LONG).show());
+                    releaseBulkForwardWakeLock();
+                    AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Forwarding stopped at " + from + "/" + ids.length + " (error, retried).", android.widget.Toast.LENGTH_LONG).show());
                 }
                 return;
             }
@@ -2577,7 +2618,13 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                 }
                 forwardChunkHook = ok -> {
                     if (!ok) {
-                        AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Forwarding stopped at " + from + "/" + ids.length + " (error).", android.widget.Toast.LENGTH_LONG).show());
+                        if (errRetries < 3) {
+                            final int delaySec = (errRetries + 1) * 15;
+                            AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, sentSoFar, errRetries + 1), delaySec * 1000L);
+                        } else {
+                            releaseBulkForwardWakeLock();
+                            AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Forwarding stopped at " + from + "/" + ids.length + " (error, retried).", android.widget.Toast.LENGTH_LONG).show());
+                        }
                         return;
                     }
                     final int newTotal = sentSoFar + forwardChunkLastSent;

@@ -5401,7 +5401,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
                         // delivered and how it resolved - the forward landed in the wrong topic once.
                         {
                             TLRPC.TL_forumTopic pickedTopic = topicId != 0 ? org.telegram.messenger.MessagesController.getInstance(profileActivity.getCurrentAccount()).getTopicsController().findTopic(-did, topicId) : null;
-                            android.widget.Toast.makeText(getContext(), "Bulk forward: topic id " + topicId + (pickedTopic != null ? " = '" + pickedTopic.title + "'" : topicId != 0 ? " (title not loaded)" : " (none - General)"), android.widget.Toast.LENGTH_LONG).show();
+                            android.widget.Toast.makeText(getContext(), "Bulk forward: " + bulk.length + " ids, topic id " + topicId + (pickedTopic != null ? " = '" + pickedTopic.title + "'" : topicId != 0 ? " (title not loaded)" : " (none - General)"), android.widget.Toast.LENGTH_LONG).show();
                         }
                         MessageObject topicTop = topicId != 0 ? SendMessagesHelper.topicRootMessage(profileActivity.getCurrentAccount(), did, topicId) : null;
                         if (message != null) {
@@ -8024,6 +8024,17 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
                 }
             }
             if (res.messages.isEmpty() || lastId == 0) {
+                // v4.45: an empty page while the tab reports far more items is the search ending
+                // early, not the end of the history - retry a few times, then finish with an
+                // HONEST partial count instead of "Selected all 506".
+                if (total > 0 && bulkCount < total * 9 / 10) {
+                    if (++bulkStalls <= 5) {
+                        AndroidUtilities.runOnUIThread(() -> bulkLoadPage(tab, offsetId, total), 2000L);
+                    } else {
+                        finishBulkSelect("Found only " + bulkCount + " of about " + total + " (Telegram's search ended early). Forward sends only these.");
+                    }
+                    return;
+                }
                 finishBulkSelect(null);
                 return;
             }
@@ -8174,7 +8185,9 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
         } else if (!data.endReached[0]) {
             note = "Selected " + total + " loaded. Scroll down to load more, then tap again.";
         } else {
-            note = "Selected " + total + ".";
+            // v4.45: say it when the loaded list is short of the tab's server-reported total.
+            int approxTotal = data.totalCount[0] + data.totalCount[1];
+            note = approxTotal > total ? "Selected " + total + " of about " + approxTotal + " (Telegram stopped loading early). Tap select all again to try for the rest." : "Selected " + total + ".";
         }
         android.widget.Toast.makeText(getContext(), note, android.widget.Toast.LENGTH_SHORT).show();
     }
