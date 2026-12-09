@@ -9745,6 +9745,15 @@ public class MessagesController extends BaseController implements NotificationCe
             return;
         }
 
+        // v4.44: a bulk server delete went out as ONE request holding every id (8000+ ids) with
+        // no FLOOD_WAIT handling and no error surfaced - a failed or partial request left the
+        // messages deleted locally but alive on the server. Chunk it instead (same 100-id size
+        // the forward path uses). Small deletes keep the single-request path below, unchanged.
+        if (taskRequest == null && !scheduled && !quickReplies && !welcomeMessages && toSend != null && toSend.size() > 100) {
+            sendDeleteChunks(dialogId, channelId, forAll, toSend, 0, 0);
+            return;
+        }
+
         long newTaskId;
         if (scheduled) {
             TLRPC.TL_messages_deleteScheduledMessages req;
@@ -9876,6 +9885,79 @@ public class MessagesController extends BaseController implements NotificationCe
                 }
             });
         }
+    }
+
+    // v4.44: server-side bulk delete in 100-id chunks, serialized, FLOOD_WAIT-aware, each chunk
+    // persisted as its own pending task (same crash recovery as the old single request). Large
+    // deletes end with ONE toast stating the real count so a shortfall is visible.
+    private static final long BULK_DELETE_CHUNK_DELAY_MS = 2000;
+
+    private void sendDeleteChunks(final long dialogId, final int channelId, final boolean forAll, final ArrayList<Integer> ids, final int from, final int deletedSoFar) {
+        if (from >= ids.size()) {
+            if (ids.size() > 200) {
+                final int total = ids.size();
+                AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext,
+                        deletedSoFar >= total ? "Deleted " + total + " messages."
+                                : "Deleted " + deletedSoFar + " of " + total + " - " + (total - deletedSoFar) + " could not be deleted.",
+                        android.widget.Toast.LENGTH_LONG).show());
+            }
+            return;
+        }
+        final int to = Math.min(ids.size(), from + 100);
+        final ArrayList<Integer> chunk = new ArrayList<>(ids.subList(from, to));
+        final TLObject req;
+        if (channelId != 0) {
+            TLRPC.TL_channels_deleteMessages r = new TLRPC.TL_channels_deleteMessages();
+            r.id = chunk;
+            r.channel = getInputChannel(channelId);
+            req = r;
+        } else {
+            TLRPC.TL_messages_deleteMessages r = new TLRPC.TL_messages_deleteMessages();
+            r.id = chunk;
+            r.revoke = forAll;
+            req = r;
+        }
+        long newTaskId = 0;
+        try {
+            NativeByteBuffer data = new NativeByteBuffer(12 + req.getObjectSize());
+            data.writeInt32(24);
+            data.writeInt64(dialogId);
+            req.serializeToStream(data);
+            newTaskId = getMessagesStorage().createPendingTask(data);
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+        final long taskId = newTaskId;
+        getConnectionsManager().sendRequest(req, (response, error) -> {
+            if (error != null && error.text != null && error.text.startsWith("FLOOD_WAIT_")) {
+                final int waitSec = Math.max(1, Utilities.parseInt(error.text.substring("FLOOD_WAIT_".length())));
+                AndroidUtilities.runOnUIThread(() -> {
+                    android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Telegram asks to wait " + waitSec + " s. Deleting continues automatically.", android.widget.Toast.LENGTH_LONG).show();
+                    AndroidUtilities.runOnUIThread(() -> sendDeleteChunks(dialogId, channelId, forAll, ids, from, deletedSoFar), (waitSec + 1) * 1000L);
+                });
+                return;
+            }
+            if (error == null) {
+                TLRPC.TL_messages_affectedMessages res = (TLRPC.TL_messages_affectedMessages) response;
+                if (channelId != 0) {
+                    processNewChannelDifferenceParams(res.pts, res.pts_count, channelId);
+                } else {
+                    processNewDifferenceParams(-1, res.pts, -1, res.pts_count);
+                }
+                if (taskId != 0) {
+                    getMessagesStorage().removePendingTask(taskId);
+                }
+                AndroidUtilities.runOnUIThread(() -> sendDeleteChunks(dialogId, channelId, forAll, ids, to, deletedSoFar + chunk.size()), BULK_DELETE_CHUNK_DELAY_MS);
+            } else {
+                if (taskId != 0) {
+                    getMessagesStorage().removePendingTask(taskId);
+                }
+                final int done = deletedSoFar;
+                AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext,
+                        "Deleted " + done + " of " + ids.size() + " - stopped (" + error.text + "). The rest is still on the server.",
+                        android.widget.Toast.LENGTH_LONG).show());
+            }
+        });
     }
 
     public void revertWelcomeEphemeralMessage(MessageObject ephemeralMessage) {
