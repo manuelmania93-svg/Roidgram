@@ -1,0 +1,366 @@
+# Behavioral harness for Roidgram v4.44/v4.45 bulk paths.
+# Pure simulation: control flow transcribed line-for-line from the shipped Java
+# (forwardIdsInBatches SendMessagesHelper:2517-2640, sendDeleteChunks MessagesController:9895-9962,
+#  bulkLoadPage SharedMediaLayout:7976-8047, continueSelectAll :7864-7909 + finish :8185-8195).
+# Fake server is scripted per scenario. No network, no real ids, no real sends/deletes.
+# Delays are recorded, not slept.
+
+CHUNK = 100
+
+class Sim:
+    def __init__(self):
+        self.toasts = []
+        self.delays = []
+        self.wakelock = 0   # +1 acquire, -1 release
+        self.forwarded_ids = []
+        self.deleted_ids = []
+        self.pending_tasks = 0
+
+    def toast(self, s): self.toasts.append(s)
+
+# ---------------- FORWARD (v4.45 forwardIdsInBatches) ----------------
+# server.fetch(chunk_ids) -> ('ok', list_of_nonempty_ids) | ('flood', sec) | ('err',)
+# server.forward(chunk_ids) -> ('landed', n) | ('fail',)
+def run_forward(sim, ids, server):
+    sim.wakelock += 1  # acquireBulkForwardWakeLock
+    rec = {'chunks': 0, 'fetches': 0}
+    def walk(frm, sentSoFar, errRetries):
+        if frm >= len(ids):
+            sim.wakelock -= 1
+            total = len(ids)
+            sim.toast("Forwarded all %d." % total if sentSoFar >= total
+                      else "Forwarded %d of %d - %d did not go through (deleted or blocked)." % (sentSoFar, total, total - sentSoFar))
+            return
+        to = min(len(ids), frm + CHUNK)
+        chunk = ids[frm:to]
+        rec['fetches'] += 1
+        r = server.fetch(chunk, frm // CHUNK)
+        if r[0] == 'flood':
+            sim.toast("Telegram asks to wait %d s. Forwarding continues automatically." % r[1])
+            sim.delays.append(r[1] + 1)
+            walk(frm, sentSoFar, 0)          # 7-arg recursion resets errRetries
+            return
+        if r[0] == 'err':
+            if errRetries < 3:
+                sim.delays.append((errRetries + 1) * 15)
+                walk(frm, sentSoFar, errRetries + 1)
+            else:
+                sim.wakelock -= 1
+                sim.toast("Forwarding stopped at %d/%d (error, retried)." % (frm, len(ids)))
+            return
+        lst = [i for i in r[1]]  # TL_messageEmpty filtered server-side in fixture
+        if not lst:
+            sim.delays.append(5)
+            walk(to, sentSoFar, 0)
+            return
+        rec['chunks'] += 1
+        f = server.forward(lst, frm // CHUNK)
+        if f[0] == 'fail':
+            if errRetries < 3:
+                sim.delays.append((errRetries + 1) * 15)
+                walk(frm, sentSoFar, errRetries + 1)
+            else:
+                sim.wakelock -= 1
+                sim.toast("Forwarding stopped at %d/%d (error, retried)." % (frm, len(ids)))
+            return
+        sim.forwarded_ids.extend(lst[:f[1]])
+        sim.delays.append(5)
+        walk(to, sentSoFar + f[1], 0)
+    walk(0, 0, 0)
+    return rec
+
+# ---------------- DELETE (v4.44 sendDeleteChunks) ----------------
+# server.delete(chunk) -> ('ok',) | ('flood', sec) | ('err', text)
+def run_delete(sim, ids, server):
+    rec = {'chunks': 0}
+    in_flight = {'n': 0}
+    def walk(frm, deletedSoFar):
+        if frm >= len(ids):
+            if len(ids) > 200:
+                total = len(ids)
+                sim.toast("Deleted %d messages." % total if deletedSoFar >= total
+                          else "Deleted %d of %d - %d could not be deleted." % (deletedSoFar, total, total - deletedSoFar))
+            return
+        to = min(len(ids), frm + CHUNK)
+        chunk = ids[frm:to]
+        rec['chunks'] += 1
+        sim.pending_tasks += 1           # createPendingTask
+        assert in_flight['n'] == 0, "two delete chunks in flight at once"
+        in_flight['n'] += 1
+        r = server.delete(chunk, frm // CHUNK)
+        in_flight['n'] -= 1
+        if r[0] == 'flood':
+            sim.toast("Telegram asks to wait %d s. Deleting continues automatically." % r[1])
+            sim.delays.append(r[1] + 1)
+            walk(frm, deletedSoFar)
+            return
+        if r[0] == 'ok':
+            sim.pending_tasks -= 1       # removePendingTask on success
+            sim.deleted_ids.extend(chunk)
+            sim.delays.append(2)
+            walk(to, deletedSoFar + len(chunk))
+        else:
+            sim.pending_tasks -= 1       # removePendingTask on error
+            sim.toast("Deleted %d of %d - stopped (%s). The rest is still on the server." % (deletedSoFar, len(ids), r[1]))
+    walk(0, 0)
+    return rec
+
+# ---------------- SEARCH-WALK SELECT-ALL (v4.45 bulkLoadPage) ----------------
+# server.search(offset_id) -> ('ok', page_ids) | ('flood', sec) | ('err',)
+def run_search_walk(sim, total, server):
+    count = 0; retries = 0; stalls = 0; seen = set(); rec = {'pages': 0}
+    def finish(problem):
+        n = len(seen)
+        sim.toast(problem if problem else "Selected all %d. Forward sends them in batches of 100." % n)
+        return n
+    def page(offset_id):
+        nonlocal count, retries, stalls
+        rec['pages'] += 1
+        r = server.search(offset_id)
+        if r[0] == 'flood':
+            sim.delays.append(r[1] + 1); page(offset_id); return
+        if r[0] == 'err':
+            retries += 1
+            if retries <= 8:
+                sim.delays.append(2); page(offset_id)
+            else:
+                finish("Stopped at %d (network error). Selection kept so far." % count)
+            return
+        retries = 0
+        msgs = r[1]
+        last_id = 0
+        for m in msgs:
+            last_id = m if last_id == 0 else min(last_id, m)
+            seen.add(m)
+        count = len(seen)
+        if not msgs or last_id == 0:
+            if total > 0 and count < total * 9 // 10:
+                stalls += 1
+                if stalls <= 5:
+                    sim.delays.append(2); page(offset_id)
+                else:
+                    finish("Found only %d of about %d (Telegram's search ended early). Forward sends only these." % (count, total))
+                return
+            finish(None); return
+        if offset_id != 0 and last_id >= offset_id:
+            stalls += 1
+            if stalls <= 5:
+                sim.delays.append(1.5); page(offset_id)
+            else:
+                finish("Stopped early at %d (paging stalled). Forward sends only these." % count)
+            return
+        stalls = 0
+        page(last_id)
+    page(0)
+    return rec
+
+# ---------------- TOPIC / LOADED-ITEMS WALK (continueSelectAll) ----------------
+# server.load(max_id) -> ('ok', page_ids, end_reached) | ('noanswer',)  (noanswer = watchdog fires, nothing new)
+def run_topic_walk(sim, approx_total, server):
+    have = 0; stalls = 0; seen = []; end_reached = False; rec = {'pages': 0}
+    while True:
+        if end_reached:
+            n = len(seen)
+            sim.toast("Selected %d of about %d (Telegram stopped loading early). Tap select all again to try for the rest." % (n, approx_total)
+                      if approx_total > n else "Selected %d." % n)
+            return rec
+        rec['pages'] += 1
+        max_id = seen[-1] if seen else 0
+        r = server.load(max_id)
+        if r[0] == 'noanswer' or (r[0] == 'ok' and len(r[1]) == 0 and not r[2]):
+            stalls += 1
+            if stalls > 40:
+                sim.toast("Select all stopped at %d: Telegram stopped answering. Tap select all again to continue." % have)
+                return rec
+            continue
+        stalls = 0
+        seen.extend(r[1]); have = len(seen)
+        end_reached = r[2]
+
+# ================= SCENARIOS =================
+def ids(n): return list(range(1, n + 1))
+results = []
+def check(name, cond, detail=""):
+    results.append((name, cond, detail))
+    print(("PASS " if cond else "FAIL ") + name + (" | " + detail if detail else ""))
+
+class CleanServer:
+    def fetch(self, chunk, ci): return ('ok', chunk)
+    def forward(self, lst, ci): return ('landed', len(lst))
+    def delete(self, chunk, ci): return ('ok',)
+
+# F1 clean 8000
+s = Sim(); r = run_forward(s, ids(8000), CleanServer())
+check("F1 clean 8000 forward", s.toasts[-1] == "Forwarded all 8000." and r['chunks'] == 80 and len(set(s.forwarded_ids)) == 8000 and s.wakelock == 0,
+      "chunks=%d uniq=%d lock=%d" % (r['chunks'], len(set(s.forwarded_ids)), s.wakelock))
+
+# F2 partial acks
+class PartialServer(CleanServer):
+    def forward(self, lst, ci):
+        return ('landed', 60) if ci == 5 else ('landed', 90) if ci == 40 else ('landed', len(lst))
+s = Sim(); r = run_forward(s, ids(8000), PartialServer())
+check("F2 partial acks counted", s.toasts[-1] == "Forwarded 7950 of 8000 - 50 did not go through (deleted or blocked).", s.toasts[-1])
+
+# F3 transient fetch error x2 then ok on chunk 10
+class FlakyOnce(CleanServer):
+    def __init__(self): self.left = 2
+    def fetch(self, chunk, ci):
+        if ci == 10 and self.left > 0: self.left -= 1; return ('err',)
+        return ('ok', chunk)
+s = Sim(); r = run_forward(s, ids(8000), FlakyOnce())
+check("F3 transient retries recover", s.toasts[-1] == "Forwarded all 8000." and s.delays.count(15) == 1 and s.delays.count(30) == 1,
+      "delays sample=%s" % [d for d in s.delays if d != 5][:4])
+
+# F4 persistent fetch error from chunk 10
+class DeadFrom10(CleanServer):
+    def fetch(self, chunk, ci): return ('err',) if ci >= 10 else ('ok', chunk)
+s = Sim(); r = run_forward(s, ids(8000), DeadFrom10())
+check("F4 persistent error stops honestly", s.toasts[-1] == "Forwarding stopped at 1000/8000 (error, retried)." and s.wakelock == 0 and len(s.forwarded_ids) == 1000,
+      s.toasts[-1])
+
+# F5 FLOOD_WAIT_3 on chunk 20
+class Flood20(CleanServer):
+    def __init__(self): self.done = False
+    def fetch(self, chunk, ci):
+        if ci == 20 and not self.done: self.done = True; return ('flood', 3)
+        return ('ok', chunk)
+s = Sim(); r = run_forward(s, ids(8000), Flood20())
+check("F5 flood wait recovers", s.toasts[-1] == "Forwarded all 8000." and any("wait 3 s" in t for t in s.toasts), "")
+
+# F6 forward chunk !ok persistent on chunk 7
+class FwdFail7(CleanServer):
+    def forward(self, lst, ci): return ('fail',) if ci == 7 else ('landed', len(lst))
+s = Sim(); r = run_forward(s, ids(8000), FwdFail7())
+check("F6 failed chunk stops, no dupes", s.toasts[-1] == "Forwarding stopped at 700/8000 (error, retried)." and len(s.forwarded_ids) == 700 and len(set(s.forwarded_ids)) == 700,
+      s.toasts[-1])
+
+# F7 chunk of all-deleted (empty) messages skipped
+class EmptyChunk3(CleanServer):
+    def fetch(self, chunk, ci): return ('ok', []) if ci == 3 else ('ok', chunk)
+s = Sim(); r = run_forward(s, ids(8000), EmptyChunk3())
+check("F7 empty chunk skipped honestly", s.toasts[-1] == "Forwarded 7900 of 8000 - 100 did not go through (deleted or blocked).", s.toasts[-1])
+
+# D1 clean 8000 delete
+s = Sim(); r = run_delete(s, ids(8000), CleanServer())
+check("D1 clean 8000 delete", s.toasts[-1] == "Deleted 8000 messages." and r['chunks'] == 80 and len(set(s.deleted_ids)) == 8000 and s.pending_tasks == 0,
+      "chunks=%d pending=%d" % (r['chunks'], s.pending_tasks))
+
+# D2 flood then ok
+class DelFlood5(CleanServer):
+    def __init__(self): self.done = False
+    def delete(self, chunk, ci):
+        if ci == 5 and not self.done: self.done = True; return ('flood', 2)
+        return ('ok',)
+s = Sim(); r = run_delete(s, ids(8000), DelFlood5())
+check("D2 flood wait recovers", s.toasts[-1] == "Deleted 8000 messages." and any("wait 2 s" in t for t in s.toasts), "")
+
+# D3 hard error at chunk 30
+class DelErr30(CleanServer):
+    def delete(self, chunk, ci): return ('err', 'MESSAGE_ID_INVALID') if ci == 30 else ('ok',)
+s = Sim(); r = run_delete(s, ids(8000), DelErr30())
+check("D3 hard error keeps remainder on server", s.toasts[-1] == "Deleted 3000 of 8000 - stopped (MESSAGE_ID_INVALID). The rest is still on the server." and s.pending_tasks == 0 and len(s.deleted_ids) == 3000,
+      s.toasts[-1])
+
+# D4 small delete 150 -> no final toast
+s = Sim(); r = run_delete(s, ids(150), CleanServer())
+check("D4 small delete stays silent (stock behavior)", len(s.toasts) == 0 and r['chunks'] == 2, "toasts=%d chunks=%d" % (len(s.toasts), r['chunks']))
+
+# S1 search walk clean 8000
+class SearchServer:
+    def __init__(self, n): self.n = n
+    def search(self, off):
+        lo = 1 if off == 0 else off - 99  # descending pages of 100, ids n..1
+        hi = self.n if off == 0 else off - 1
+        if hi < 1: return ('ok', [])
+        lo = max(1, hi - 99)
+        return ('ok', list(range(hi, lo - 1, -1)))
+s = Sim(); r = run_search_walk(s, 8000, SearchServer(8000))
+check("S1 search walk clean 8000", s.toasts[-1] == "Selected all 8000. Forward sends them in batches of 100." and r['pages'] == 81, "pages=%d" % r['pages'])
+
+# S2 empty page at 506 of 8000 (the observed bug shape)
+class SearchEarlyEnd(SearchServer):
+    def search(self, off):
+        if off != 0 and off <= 7495: return ('ok', [])  # after id 7500 page -> nothing more (506 collected: ids 7501..8000 = 500... adjust: stop after 506)
+        return super().search(off)
+# build precisely: 506 ids collected = pages 8000..7495 (6 pages = 600)? Use ids 8000..7495 = 506 ids.
+class SearchEarlyEnd2:
+    def search(self, off):
+        if off == 0: return ('ok', list(range(8000, 7900, -1)))
+        if off > 7495: return ('ok', list(range(off - 1, max(off - 101, 7494), -1)))
+        return ('ok', [])
+s = Sim(); r = run_search_walk(s, 8000, SearchEarlyEnd2())
+collected = s.toasts[-1]
+check("S2 search ends early at 506 -> honest partial", collected == "Found only 506 of about 8000 (Telegram's search ended early). Forward sends only these.", collected)
+
+# S3 empty page at 7800 (>=90%) -> treated as normal end
+class SearchEnd7800:
+    def search(self, off):
+        if off == 0: return ('ok', list(range(8000, 7900, -1)))
+        if off > 201: return ('ok', list(range(off - 1, max(off - 101, 200), -1)))
+        return ('ok', [])
+s = Sim(); r = run_search_walk(s, 8000, SearchEnd7800())
+check("S3 >=90% end treated as complete (code tolerance)", s.toasts[-1].startswith("Selected all 7800"), s.toasts[-1])
+
+# S4 no-progress page (server repeats same last id)
+class SearchNoProgress:
+    def __init__(self): self.n = 0
+    def search(self, off):
+        if self.n < 20: self.n += 1; return ('ok', list(range(8000 - self.n * 100, 8000 - (self.n + 1) * 100, -1)))
+        return ('ok', [6000])  # last_id 6000 >= offset -> no progress
+s = Sim(); r = run_search_walk(s, 8000, SearchNoProgress())
+check("S4 paging stall -> honest stop", "Stopped early at" in s.toasts[-1] and "(paging stalled)" in s.toasts[-1], s.toasts[-1])
+
+# S5 persistent network error
+class SearchDead:
+    def search(self, off): return ('err',)
+s = Sim(); r = run_search_walk(s, 8000, SearchDead())
+check("S5 network error stops at 9 tries", s.toasts[-1].startswith("Stopped at 0 (network error)"), s.toasts[-1])
+
+# S6 flood then ok
+class SearchFlood(SearchServer):
+    def __init__(self, n): super().__init__(n); self.done = False
+    def search(self, off):
+        if off == 7900 and not self.done: self.done = True; return ('flood', 4)
+        return super().search(off)
+s = Sim(); r = run_search_walk(s, 8000, SearchFlood(8000))
+check("S6 flood wait recovers", s.toasts[-1].startswith("Selected all 8000"), "")
+
+# T1 topic walk clean 8000
+class TopicServer:
+    def __init__(self, n): self.n = n
+    def load(self, max_id):
+        hi = self.n if max_id == 0 else max_id - 1
+        if hi < 1: return ('ok', [], True)
+        lo = max(1, hi - 99)
+        return ('ok', list(range(hi, lo - 1, -1)), lo == 1)
+s = Sim(); r = run_topic_walk(s, 8000, TopicServer(8000))
+check("T1 topic walk clean 8000", s.toasts[-1] == "Selected 8000.", s.toasts[-1])
+
+# T2 topic walk: server stops answering at 506 (THE 506 HYPOTHESIS, topic path)
+class TopicStuck:
+    def __init__(self): self.pages = 0
+    def load(self, max_id):
+        if self.pages < 6:
+            self.pages += 1
+            hi = 8000 - (self.pages - 1) * 100
+            lo = max(hi - 99, 7495)
+            return ('ok', list(range(hi, lo - 1, -1)), False)  # 506 ids total, never endReached
+        return ('noanswer',)
+s = Sim(); r = run_topic_walk(s, 8000, TopicStuck())
+check("T2 topic walk stuck at 506 -> 40-stall stop toast", s.toasts[-1] == "Select all stopped at 506: Telegram stopped answering. Tap select all again to continue.", s.toasts[-1])
+
+# T3 topic walk: endReached at 506 with totalCount 8000 (v4.45 honest finish toast)
+class TopicEndEarly:
+    def __init__(self): self.pages = 0
+    def load(self, max_id):
+        if self.pages < 6:
+            self.pages += 1
+            hi = 8000 - (self.pages - 1) * 100
+            lo = max(hi - 99, 7495)
+            return ('ok', list(range(hi, lo - 1, -1)), self.pages == 6)
+        return ('ok', [], True)
+s = Sim(); r = run_topic_walk(s, 8000, TopicEndEarly())
+check("T3 topic endReached at 506 -> honest count toast", s.toasts[-1] == "Selected 506 of about 8000 (Telegram stopped loading early). Tap select all again to try for the rest.", s.toasts[-1])
+
+fails = [n for n, c, _ in results if not c]
+print("\n%d/%d scenarios passed" % (len(results) - len(fails), len(results)))
