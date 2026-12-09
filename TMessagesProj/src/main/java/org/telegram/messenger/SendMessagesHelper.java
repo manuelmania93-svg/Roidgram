@@ -2575,15 +2575,26 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
     // bulk select walk) and fills dedupe keys and/or collects the messages. done(false) means the
     // scan failed - the caller decides whether to forward without dedupe.
     public void collectTargetMedia(final long dialogId, final BulkForwardDedupe dedupe, final ArrayList<TLRPC.Message> collect, final Utilities.Callback<Boolean> done) {
-        collectTargetMedia(dialogId, dedupe, collect, 0, 0, 0, done);
+        collectTargetMedia(dialogId, 0, dedupe, collect, 0, 0, 0, done);
     }
 
-    private void collectTargetMedia(final long dialogId, final BulkForwardDedupe dedupe, final ArrayList<TLRPC.Message> collect, final int filterPass, final int offsetId, final int retries, final Utilities.Callback<Boolean> done) {
+    public void collectTargetMedia(final long dialogId, final int topMsgId, final BulkForwardDedupe dedupe, final ArrayList<TLRPC.Message> collect, final Utilities.Callback<Boolean> done) {
+        collectTargetMedia(dialogId, topMsgId, dedupe, collect, 0, 0, 0, done);
+    }
+
+    private void collectTargetMedia(final long dialogId, final int topMsgId, final BulkForwardDedupe dedupe, final ArrayList<TLRPC.Message> collect, final int filterPass, final int offsetId, final int retries, final Utilities.Callback<Boolean> done) {
         TLRPC.TL_messages_search req = new TLRPC.TL_messages_search();
         req.peer = getMessagesController().getInputPeer(dialogId);
         req.q = "";
         req.limit = 100;
         req.offset_id = offsetId;
+        if (topMsgId != 0) {
+            // v4.48: scope the dedupe scan to the actual target TOPIC. Without top_msg_id the
+            // search covers the whole forum, so media sitting in OTHER topics false-skipped
+            // source files ("only 1k of 8k sent" while the rest was wrongly "already there").
+            req.flags |= 2;
+            req.top_msg_id = topMsgId;
+        }
         req.filter = filterPass == 0 ? new TLRPC.TL_inputMessagesFilterDocument() : new TLRPC.TL_inputMessagesFilterPhotoVideo();
         if (req.peer == null) {
             done.run(false);
@@ -2593,9 +2604,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             if (error != null) {
                 if (error.text != null && error.text.startsWith("FLOOD_WAIT_")) {
                     final int wait = Math.max(1, Utilities.parseInt(error.text.substring("FLOOD_WAIT_".length())));
-                    AndroidUtilities.runOnUIThread(() -> collectTargetMedia(dialogId, dedupe, collect, filterPass, offsetId, 0, done), (wait + 1) * 1000L);
+                    AndroidUtilities.runOnUIThread(() -> collectTargetMedia(dialogId, topMsgId, dedupe, collect, filterPass, offsetId, 0, done), (wait + 1) * 1000L);
                 } else if (retries < 5) {
-                    AndroidUtilities.runOnUIThread(() -> collectTargetMedia(dialogId, dedupe, collect, filterPass, offsetId, retries + 1, done), 2000L);
+                    AndroidUtilities.runOnUIThread(() -> collectTargetMedia(dialogId, topMsgId, dedupe, collect, filterPass, offsetId, retries + 1, done), 2000L);
                 } else {
                     done.run(false);
                 }
@@ -2620,14 +2631,14 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             }
             if (res.messages.isEmpty() || lastId == 0 || (offsetId != 0 && lastId >= offsetId)) {
                 if (filterPass == 0) {
-                    collectTargetMedia(dialogId, dedupe, collect, 1, 0, 0, done);
+                    collectTargetMedia(dialogId, topMsgId, dedupe, collect, 1, 0, 0, done);
                 } else {
                     done.run(true);
                 }
                 return;
             }
             final int nextOffsetId = lastId;
-            AndroidUtilities.runOnUIThread(() -> collectTargetMedia(dialogId, dedupe, collect, filterPass, nextOffsetId, 0, done), 350L);
+            AndroidUtilities.runOnUIThread(() -> collectTargetMedia(dialogId, topMsgId, dedupe, collect, filterPass, nextOffsetId, 0, done), 350L);
         }));
     }
 

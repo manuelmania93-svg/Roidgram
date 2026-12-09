@@ -8076,7 +8076,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
     private void scanTargetAndForward(final long src, final int[] ids, final long did, final int topicId) {
         final SendMessagesHelper.BulkForwardDedupe dedupe = new SendMessagesHelper.BulkForwardDedupe();
         android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Checking the target for media already there...", android.widget.Toast.LENGTH_SHORT).show();
-        profileActivity.getSendMessagesHelper().collectTargetMedia(did, dedupe, null, ok -> {
+        profileActivity.getSendMessagesHelper().collectTargetMedia(did, topicId, dedupe, null, ok -> {
             if (ok) {
                 android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Target has " + dedupe.mediaScanned + " media. Anything already there is skipped.", android.widget.Toast.LENGTH_LONG).show();
                 profileActivity.getSendMessagesHelper().forwardIdsInBatches(src, ids, 0, did, true, topicId, dedupe);
