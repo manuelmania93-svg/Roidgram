@@ -2518,6 +2518,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         // v4.45: hold a wake lock for the walk - an 8k run takes minutes and screen-off/Doze
         // request stalls were silently killing it mid-way.
         acquireBulkForwardWakeLock();
+        bulkForwardChunkDelayMs = BULK_FORWARD_CHUNK_DELAY_MIN_MS;
         forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, 0, 0);
     }
 
@@ -2584,6 +2585,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             if (error != null) {
                 if (error.text != null && error.text.startsWith("FLOOD_WAIT_")) {
                     final int waitSec = Math.max(1, Utilities.parseInt(error.text.substring("FLOOD_WAIT_".length())));
+                    noteBulkForwardFlood();
                     AndroidUtilities.runOnUIThread(() -> {
                         android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Telegram asks to wait " + waitSec + " s. Forwarding continues automatically.", android.widget.Toast.LENGTH_LONG).show();
                         AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, sentSoFar), (waitSec + 1) * 1000L);
@@ -2613,7 +2615,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             }
             AndroidUtilities.runOnUIThread(() -> {
                 if (list.isEmpty()) {
-                    AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, to, peer, forwardFromMyName, topMsgId, sentSoFar), BULK_FORWARD_CHUNK_DELAY_MS);
+                    AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, to, peer, forwardFromMyName, topMsgId, sentSoFar), bulkForwardChunkDelayMs);
                     return;
                 }
                 forwardChunkHook = ok -> {
@@ -2628,7 +2630,8 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                         return;
                     }
                     final int newTotal = sentSoFar + forwardChunkLastSent;
-                    AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, to, peer, forwardFromMyName, topMsgId, newTotal), BULK_FORWARD_CHUNK_DELAY_MS);
+                    noteBulkForwardSuccess();
+                    AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, to, peer, forwardFromMyName, topMsgId, newTotal), bulkForwardChunkDelayMs);
                 };
                 sendMessage(list, peer, forwardFromMyName, false, true, 0, topMsgId != 0 ? topicRootMessage(currentAccount, peer, topMsgId) : null, -1, 0);
                 forwardChunkHook = null;
@@ -2640,9 +2643,19 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
     // v4.43: how many messages the last forward chunk actually landed (server can forward fewer
     // than requested without an error); read by the bulk walker for its final "sent X of Y".
     private int forwardChunkLastSent;
-    // v4.43: bulk forward pacing (his ask: "much slower rate" - chunks fired back-to-back hit
-    // flood limits and lost messages). One 100-message chunk per delay + its own round trip.
-    private static final long BULK_FORWARD_CHUNK_DELAY_MS = 5000;
+    // v4.46 (his pick): adaptive pacing, 10-20 s per 100-message chunk. Starts at 10 s,
+    // every FLOOD_WAIT raises the delay by 2.5 s (cap 20 s), every clean chunk lowers it
+    // by 1 s (floor 10 s). The fixed 5 s of v4.43 still tripped escalating flood waits on
+    // a free account and stalled an 8000-message run around ~2000.
+    private static final long BULK_FORWARD_CHUNK_DELAY_MIN_MS = 10000;
+    private static final long BULK_FORWARD_CHUNK_DELAY_MAX_MS = 20000;
+    private static long bulkForwardChunkDelayMs = BULK_FORWARD_CHUNK_DELAY_MIN_MS;
+    private static void noteBulkForwardFlood() {
+        bulkForwardChunkDelayMs = Math.min(BULK_FORWARD_CHUNK_DELAY_MAX_MS, bulkForwardChunkDelayMs + 2500);
+    }
+    private static void noteBulkForwardSuccess() {
+        bulkForwardChunkDelayMs = Math.max(BULK_FORWARD_CHUNK_DELAY_MIN_MS, bulkForwardChunkDelayMs - 1000);
+    }
 
     private int sendForwardQueue(final ArrayList<MessageObject> all, final int from, final long peer, final boolean forwardFromMyName, final boolean hideCaption, final boolean notify, final int scheduleDate, final int scheduleRepeatPeriod, final MessageObject replyToTopMsg, final int video_timestamp, final long payStars, final long monoForumPeerId, final MessageSuggestionParams suggestionParams) {
         if (from >= all.size()) {
@@ -3259,6 +3272,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                             if (chunkDone != null && error != null && error.text != null && error.text.startsWith("FLOOD_WAIT_")) {
                                 int waitSec = Utilities.parseInt(error.text.substring("FLOOD_WAIT_".length()));
                                 final int waitFinal = Math.max(1, waitSec);
+                                noteBulkForwardFlood();
                                 AndroidUtilities.runOnUIThread(() -> {
                                     android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Telegram asks to wait " + waitFinal + " s. Forwarding continues automatically.", android.widget.Toast.LENGTH_LONG).show();
                                     AndroidUtilities.runOnUIThread(sendSelf[0], (waitFinal + 1) * 1000L);

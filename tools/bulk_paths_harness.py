@@ -24,6 +24,10 @@ class Sim:
 def run_forward(sim, ids, server):
     sim.wakelock += 1  # acquireBulkForwardWakeLock
     rec = {'chunks': 0, 'fetches': 0}
+    pace = [10.0]  # v4.46 adaptive chunk delay, seconds
+    rec['pace_log'] = []
+    def flood(): pace[0] = min(20.0, pace[0] + 2.5)
+    def okdecay(): pace[0] = max(10.0, pace[0] - 1.0)
     def walk(frm, sentSoFar, errRetries):
         if frm >= len(ids):
             sim.wakelock -= 1
@@ -36,6 +40,7 @@ def run_forward(sim, ids, server):
         rec['fetches'] += 1
         r = server.fetch(chunk, frm // CHUNK)
         if r[0] == 'flood':
+            flood()
             sim.toast("Telegram asks to wait %d s. Forwarding continues automatically." % r[1])
             sim.delays.append(r[1] + 1)
             walk(frm, sentSoFar, 0)          # 7-arg recursion resets errRetries
@@ -50,7 +55,7 @@ def run_forward(sim, ids, server):
             return
         lst = [i for i in r[1]]  # TL_messageEmpty filtered server-side in fixture
         if not lst:
-            sim.delays.append(5)
+            sim.delays.append(pace[0])
             walk(to, sentSoFar, 0)
             return
         rec['chunks'] += 1
@@ -64,7 +69,9 @@ def run_forward(sim, ids, server):
                 sim.toast("Forwarding stopped at %d/%d (error, retried)." % (frm, len(ids)))
             return
         sim.forwarded_ids.extend(lst[:f[1]])
-        sim.delays.append(5)
+        okdecay()
+        rec['pace_log'].append(pace[0])
+        sim.delays.append(pace[0])
         walk(to, sentSoFar + f[1], 0)
     walk(0, 0, 0)
     return rec
@@ -239,6 +246,17 @@ class EmptyChunk3(CleanServer):
     def fetch(self, chunk, ci): return ('ok', []) if ci == 3 else ('ok', chunk)
 s = Sim(); r = run_forward(s, ids(8000), EmptyChunk3())
 check("F7 empty chunk skipped honestly", s.toasts[-1] == "Forwarded 7900 of 8000 - 100 did not go through (deleted or blocked).", s.toasts[-1])
+
+# F8 adaptive pacing: floods at chunks 2 and 3 raise the delay toward 20s, clean chunks decay to the 10s floor
+class Flood23(CleanServer):
+    def __init__(self): self.seen = set()
+    def fetch(self, chunk, ci):
+        if ci in (2, 3) and ci not in self.seen: self.seen.add(ci); return ('flood', 3)
+        return ('ok', chunk)
+s = Sim(); r = run_forward(s, ids(8000), Flood23())
+pl = r['pace_log']
+check("F8 adaptive pacing 10-20s", s.toasts[-1] == "Forwarded all 8000." and pl[0] == 10.0 and pl[1] == 10.0 and pl[2] == 11.5 and pl[3] == 13.0 and pl[-1] == 10.0 and max(pl) <= 20.0 and min(pl) >= 10.0,
+      "pace[0:5]=%s pace[-1]=%.1f min=%.1f max=%.1f" % (pl[:5], pl[-1], min(pl), max(pl)))
 
 # D1 clean 8000 delete
 s = Sim(); r = run_delete(s, ids(8000), CleanServer())
