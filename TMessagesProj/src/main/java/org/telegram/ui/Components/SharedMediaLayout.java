@@ -689,6 +689,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
     private GroupUsersSearchAdapter groupUsersSearchAdapter;
     private MediaPage[] mediaPages = new MediaPage[2];
     private ActionBarMenuItem deleteItem;
+    private ActionBarMenuItem dedupeItem;
     @Nullable
     public ActionBarMenuItem searchItemIcon;
     @Nullable
@@ -1556,6 +1557,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
 
     private final static int forward = 100;
     private final static int forward_noquote = 1001;
+    private final static int dedupe_count = 1002;
     private final static int delete = 101;
     private final static int gotochat = 102;
     private final static int pin = 103;
@@ -2256,6 +2258,14 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
                 actionModeLayout.addView(gotoItem, new LinearLayout.LayoutParams(dp(54), ViewGroup.LayoutParams.MATCH_PARENT));
                 actionModeViews.add(gotoItem);
                 gotoItem.setOnClickListener(v -> onActionBarItemClick(v, gotochat));
+
+                dedupeItem = new ActionBarMenuItem(context, null, getThemedColor(Theme.key_actionBarActionModeDefaultSelector), getThemedColor(Theme.key_actionBarActionModeDefaultIcon), false);
+                dedupeItem.setIcon(R.drawable.msg_copy);
+                dedupeItem.setContentDescription("Count duplicate media (count only)");
+                dedupeItem.setDuplicateParentStateEnabled(false);
+                actionModeLayout.addView(dedupeItem, new LinearLayout.LayoutParams(dp(54), ViewGroup.LayoutParams.MATCH_PARENT));
+                actionModeViews.add(dedupeItem);
+                dedupeItem.setOnClickListener(v -> onActionBarItemClick(v, dedupe_count));
 
                 forwardItem = new ActionBarMenuItem(context, null, getThemedColor(Theme.key_actionBarActionModeDefaultSelector), getThemedColor(Theme.key_actionBarActionModeDefaultIcon), false);
                 forwardItem.setIcon(R.drawable.msg_forward);
@@ -5353,6 +5363,9 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
                 actionBar.closeSearchField();
                 cantDeleteMessagesCount = 0;
             }, null, resourcesProvider);
+        } else if (id == dedupe_count) {
+            runDuplicateCount();
+            return;
         } else if (id == forward || id == forward_noquote) {
             if (userInfo != null) {
                 if (profileActivity.getMessagesController().isUserNoForwards(userInfo)) {
@@ -5408,7 +5421,8 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
                             profileActivity.getSendMessagesHelper().sendMessage(SendMessagesHelper.SendMessageParams.of(message.toString(), did, null, topicTop, null, true, null, null, null, true, 0, 0, null, false));
                         }
                         // Bulk forward always hides the original sender (drop_author) - Manuel's default.
-                        profileActivity.getSendMessagesHelper().forwardIdsInBatches(src, bulk, 0, did, true, topicId);
+                        // v4.47 (his yes): skip what the target already has instead of stacking copies.
+                        scanTargetAndForward(src, bulk, did, topicId);
                     }
                     // v4.40: no toast for a normal (non-locked) bulk forward.
                     fragment1.finishFragment();
@@ -8055,6 +8069,86 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
             }
             bulkLoadPage(tab, lastId, total);
         }));
+    }
+
+    // v4.47: scan the target for media it already has, then start the bulk forward with dedupe.
+    // On scan failure the forward runs without dedupe (toast says so) - never blocks the forward.
+    private void scanTargetAndForward(final long src, final int[] ids, final long did, final int topicId) {
+        final SendMessagesHelper.BulkForwardDedupe dedupe = new SendMessagesHelper.BulkForwardDedupe();
+        android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Checking the target for media already there...", android.widget.Toast.LENGTH_SHORT).show();
+        profileActivity.getSendMessagesHelper().collectTargetMedia(did, dedupe, null, ok -> {
+            if (ok) {
+                android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Target has " + dedupe.mediaScanned + " media. Anything already there is skipped.", android.widget.Toast.LENGTH_LONG).show();
+                profileActivity.getSendMessagesHelper().forwardIdsInBatches(src, ids, 0, did, true, topicId, dedupe);
+            } else {
+                android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Target check failed - forwarding everything.", android.widget.Toast.LENGTH_LONG).show();
+                profileActivity.getSendMessagesHelper().forwardIdsInBatches(src, ids, 0, did, true, topicId);
+            }
+        });
+    }
+
+    // v4.47: dry-run duplicate count over this chat's media. COUNT ONLY - nothing is deleted.
+    // Deletion ships separately after he says yes to the shown count.
+    private void runDuplicateCount() {
+        final ArrayList<TLRPC.Message> collect = new ArrayList<>();
+        android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Counting duplicates (scanning media)...", android.widget.Toast.LENGTH_SHORT).show();
+        profileActivity.getSendMessagesHelper().collectTargetMedia(dialog_id, null, collect, ok -> {
+            android.content.Context ctx = getContext();
+            if (ctx == null) {
+                return;
+            }
+            if (!ok) {
+                android.widget.Toast.makeText(ctx, "Scan failed (network). Nothing counted, nothing deleted.", android.widget.Toast.LENGTH_LONG).show();
+                return;
+            }
+            HashMap<String, Integer> countByKey = new HashMap<>();
+            int mediaCount = 0;
+            for (int i = 0; i < collect.size(); i++) {
+                String key = dupeKey(collect.get(i));
+                if (key == null) {
+                    continue;
+                }
+                mediaCount++;
+                Integer c = countByKey.get(key);
+                countByKey.put(key, c == null ? 1 : c + 1);
+            }
+            int groups = 0;
+            int extraCopies = 0;
+            for (Integer c : countByKey.values()) {
+                if (c != null && c > 1) {
+                    groups++;
+                    extraCopies += c - 1;
+                }
+            }
+            String scope = topicId != 0 ? "Scans the whole forum - topics can't be scanned separately.\n\n" : "";
+            new AlertDialog.Builder(ctx)
+                    .setTitle("Duplicate check (count only)")
+                    .setMessage(scope + mediaCount + " media scanned.\n" + groups + " duplicate groups.\n" + extraCopies + " newer copies would be removed (oldest of each kept).\n\nNothing was deleted. Removal comes in the next build after your OK.")
+                    .setPositiveButton("OK", null)
+                    .show();
+        });
+    }
+
+    private static String dupeKey(TLRPC.Message m) {
+        if (m == null || m.media == null) {
+            return null;
+        }
+        if (m.media.document != null) {
+            TLRPC.Document d = m.media.document;
+            String fn = null;
+            for (int i = 0; i < d.attributes.size(); i++) {
+                TLRPC.DocumentAttribute a = d.attributes.get(i);
+                if (a instanceof TLRPC.TL_documentAttributeFilename) {
+                    fn = a.file_name;
+                    break;
+                }
+            }
+            return fn != null ? "n" + fn + "|" + d.size : "d" + d.id;
+        }
+        if (m.media.photo != null) {
+            return "p" + m.media.photo.id;
+        }
+        return null;
     }
 
     private String bulkProgressText(int total) {

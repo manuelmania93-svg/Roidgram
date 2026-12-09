@@ -2514,13 +2514,138 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         return mo;
     }
 
+    // v4.47 (his yes): forward-side dedupe. Media keys of everything already in the target;
+    // a forwarded document/photo keeps its server id, and a re-upload keeps name+size, so both
+    // are matched. Text is never deduped.
+    public static class BulkForwardDedupe {
+        public final HashSet<Long> docIds = new HashSet<>();
+        public final HashSet<Long> photoIds = new HashSet<>();
+        public final HashSet<String> nameSizes = new HashSet<>();
+        public int mediaScanned;
+
+        public void add(TLRPC.Message m) {
+            if (m == null || m.media == null) {
+                return;
+            }
+            if (m.media.document != null) {
+                docIds.add(m.media.document.id);
+                String fn = null;
+                for (int i = 0; i < m.media.document.attributes.size(); i++) {
+                    TLRPC.DocumentAttribute a = m.media.document.attributes.get(i);
+                    if (a instanceof TLRPC.TL_documentAttributeFilename) {
+                        fn = a.file_name;
+                        break;
+                    }
+                }
+                if (fn != null) {
+                    nameSizes.add(fn + "|" + m.media.document.size);
+                }
+                mediaScanned++;
+            } else if (m.media.photo != null) {
+                photoIds.add(m.media.photo.id);
+                mediaScanned++;
+            }
+        }
+
+        public boolean matches(MessageObject mo) {
+            if (mo == null || mo.messageOwner == null || mo.messageOwner.media == null) {
+                return false;
+            }
+            TLRPC.Document d = mo.messageOwner.media.document;
+            if (d != null) {
+                if (docIds.contains(d.id)) {
+                    return true;
+                }
+                String fn = null;
+                for (int i = 0; i < d.attributes.size(); i++) {
+                    TLRPC.DocumentAttribute a = d.attributes.get(i);
+                    if (a instanceof TLRPC.TL_documentAttributeFilename) {
+                        fn = a.file_name;
+                        break;
+                    }
+                }
+                return fn != null && nameSizes.contains(fn + "|" + d.size);
+            }
+            TLRPC.Photo ph = mo.messageOwner.media.photo;
+            return ph != null && photoIds.contains(ph.id);
+        }
+    }
+
+    // v4.47: walks the target's media (documents pass, then photo/video pass, same paging as the
+    // bulk select walk) and fills dedupe keys and/or collects the messages. done(false) means the
+    // scan failed - the caller decides whether to forward without dedupe.
+    public void collectTargetMedia(final long dialogId, final BulkForwardDedupe dedupe, final ArrayList<TLRPC.Message> collect, final Utilities.Callback<Boolean> done) {
+        collectTargetMedia(dialogId, dedupe, collect, 0, 0, 0, done);
+    }
+
+    private void collectTargetMedia(final long dialogId, final BulkForwardDedupe dedupe, final ArrayList<TLRPC.Message> collect, final int filterPass, final int offsetId, final int retries, final Utilities.Callback<Boolean> done) {
+        TLRPC.TL_messages_search req = new TLRPC.TL_messages_search();
+        req.peer = getMessagesController().getInputPeer(dialogId);
+        req.q = "";
+        req.limit = 100;
+        req.offset_id = offsetId;
+        req.filter = filterPass == 0 ? new TLRPC.TL_inputMessagesFilterDocument() : new TLRPC.TL_inputMessagesFilterPhotoVideo();
+        if (req.peer == null) {
+            done.run(false);
+            return;
+        }
+        getConnectionsManager().sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+            if (error != null) {
+                if (error.text != null && error.text.startsWith("FLOOD_WAIT_")) {
+                    final int wait = Math.max(1, Utilities.parseInt(error.text.substring("FLOOD_WAIT_".length())));
+                    AndroidUtilities.runOnUIThread(() -> collectTargetMedia(dialogId, dedupe, collect, filterPass, offsetId, 0, done), (wait + 1) * 1000L);
+                } else if (retries < 5) {
+                    AndroidUtilities.runOnUIThread(() -> collectTargetMedia(dialogId, dedupe, collect, filterPass, offsetId, retries + 1, done), 2000L);
+                } else {
+                    done.run(false);
+                }
+                return;
+            }
+            final TLRPC.messages_Messages res = (TLRPC.messages_Messages) response;
+            int lastId = 0;
+            for (int i = 0; i < res.messages.size(); i++) {
+                TLRPC.Message m = res.messages.get(i);
+                if (m == null || m.id <= 0) {
+                    continue;
+                }
+                lastId = lastId == 0 ? m.id : Math.min(lastId, m.id);
+                if (!(m instanceof TLRPC.TL_messageEmpty)) {
+                    if (dedupe != null) {
+                        dedupe.add(m);
+                    }
+                    if (collect != null) {
+                        collect.add(m);
+                    }
+                }
+            }
+            if (res.messages.isEmpty() || lastId == 0 || (offsetId != 0 && lastId >= offsetId)) {
+                if (filterPass == 0) {
+                    collectTargetMedia(dialogId, dedupe, collect, 1, 0, 0, done);
+                } else {
+                    done.run(true);
+                }
+                return;
+            }
+            AndroidUtilities.runOnUIThread(() -> collectTargetMedia(dialogId, dedupe, collect, filterPass, lastId, 0, done), 350L);
+        }));
+    }
+
     public void forwardIdsInBatches(final long srcDialog, final int[] ids, final int from, final long peer, final boolean forwardFromMyName, final int topMsgId) {
+        forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, null);
+    }
+
+    public void forwardIdsInBatches(final long srcDialog, final int[] ids, final int from, final long peer, final boolean forwardFromMyName, final int topMsgId, final BulkForwardDedupe dedupe) {
         // v4.45: hold a wake lock for the walk - an 8k run takes minutes and screen-off/Doze
         // request stalls were silently killing it mid-way.
         acquireBulkForwardWakeLock();
         bulkForwardChunkDelayMs = BULK_FORWARD_CHUNK_DELAY_MIN_MS;
+        bulkForwardDedupe = dedupe;
+        bulkForwardSkipped = 0;
         forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, 0, 0);
     }
+
+    private BulkForwardDedupe bulkForwardDedupe;
+    private int bulkForwardSkipped;
 
     private static android.os.PowerManager.WakeLock bulkForwardWakeLock;
 
@@ -2559,10 +2684,15 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             // v4.43: ONE final count toast for a bulk forward so a shortfall is visible (his ask
             // after "not all coming through"). No overlay, no per-chunk toasts (v4.40 stands).
             final int total = ids.length;
-            AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext,
-                    sentSoFar >= total ? "Forwarded all " + total + "."
-                            : "Forwarded " + sentSoFar + " of " + total + " - " + (total - sentSoFar) + " did not go through (deleted or blocked).",
-                    android.widget.Toast.LENGTH_LONG).show());
+            final int skipped = bulkForwardSkipped;
+            final String skipNote = skipped > 0 ? " " + skipped + " already there (skipped)." : "";
+            final String finalText;
+            if (sentSoFar + skipped >= total) {
+                finalText = skipped > 0 ? "Done: " + sentSoFar + " forwarded." + skipNote : "Forwarded all " + total + ".";
+            } else {
+                finalText = "Forwarded " + sentSoFar + " of " + total + " - " + (total - sentSoFar - skipped) + " did not go through (deleted or blocked)." + skipNote;
+            }
+            AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, finalText, android.widget.Toast.LENGTH_LONG).show());
             return;
         }
         final int to = Math.min(ids.length, from + 100);
@@ -2612,6 +2742,14 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                 }
                 m.dialog_id = srcDialog;
                 list.add(new MessageObject(currentAccount, m, false, false));
+            }
+            if (bulkForwardDedupe != null) {
+                for (int i = list.size() - 1; i >= 0; i--) {
+                    if (bulkForwardDedupe.matches(list.get(i))) {
+                        list.remove(i);
+                        bulkForwardSkipped++;
+                    }
+                }
             }
             AndroidUtilities.runOnUIThread(() -> {
                 if (list.isEmpty()) {

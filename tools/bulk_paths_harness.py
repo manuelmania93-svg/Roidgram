@@ -21,8 +21,9 @@ class Sim:
 # ---------------- FORWARD (v4.45 forwardIdsInBatches) ----------------
 # server.fetch(chunk_ids) -> ('ok', list_of_nonempty_ids) | ('flood', sec) | ('err',)
 # server.forward(chunk_ids) -> ('landed', n) | ('fail',)
-def run_forward(sim, ids, server):
+def run_forward(sim, ids, server, dedupe=None):
     sim.wakelock += 1  # acquireBulkForwardWakeLock
+    sim.skipped = 0
     rec = {'chunks': 0, 'fetches': 0}
     pace = [10.0]  # v4.46 adaptive chunk delay, seconds
     rec['pace_log'] = []
@@ -32,8 +33,11 @@ def run_forward(sim, ids, server):
         if frm >= len(ids):
             sim.wakelock -= 1
             total = len(ids)
-            sim.toast("Forwarded all %d." % total if sentSoFar >= total
-                      else "Forwarded %d of %d - %d did not go through (deleted or blocked)." % (sentSoFar, total, total - sentSoFar))
+            skip_note = " %d already there (skipped)." % sim.skipped if sim.skipped else ""
+            if sentSoFar + sim.skipped >= total:
+                sim.toast("Done: %d forwarded.%s" % (sentSoFar, skip_note) if sim.skipped else "Forwarded all %d." % total)
+            else:
+                sim.toast("Forwarded %d of %d - %d did not go through (deleted or blocked).%s" % (sentSoFar, total, total - sentSoFar - sim.skipped, skip_note))
             return
         to = min(len(ids), frm + CHUNK)
         chunk = ids[frm:to]
@@ -54,6 +58,10 @@ def run_forward(sim, ids, server):
                 sim.toast("Forwarding stopped at %d/%d (error, retried)." % (frm, len(ids)))
             return
         lst = [i for i in r[1]]  # TL_messageEmpty filtered server-side in fixture
+        if dedupe is not None:
+            before = len(lst)
+            lst = [i for i in lst if server.key_of(i) not in dedupe]
+            sim.skipped += before - len(lst)
         if not lst:
             sim.delays.append(pace[0])
             walk(to, sentSoFar, 0)
@@ -195,6 +203,7 @@ class CleanServer:
     def fetch(self, chunk, ci): return ('ok', chunk)
     def forward(self, lst, ci): return ('landed', len(lst))
     def delete(self, chunk, ci): return ('ok',)
+    def key_of(self, i): return i
 
 # F1 clean 8000
 s = Sim(); r = run_forward(s, ids(8000), CleanServer())
@@ -379,6 +388,41 @@ class TopicEndEarly:
         return ('ok', [], True)
 s = Sim(); r = run_topic_walk(s, 8000, TopicEndEarly())
 check("T3 topic endReached at 506 -> honest count toast", s.toasts[-1] == "Selected 506 of about 8000 (Telegram stopped loading early). Tap select all again to try for the rest.", s.toasts[-1])
+
+# DD1 forward-side dedupe: target already holds ids 1..300 -> those are skipped, rest forwards once
+s = Sim(); r = run_forward(s, ids(8000), CleanServer(), dedupe=set(range(1, 301)))
+check("DD1 dedupe skips existing 300", s.toasts[-1] == "Done: 7700 forwarded. 300 already there (skipped)." and len(s.forwarded_ids) == 7700 and not set(s.forwarded_ids) & set(range(1, 301)) and s.skipped == 300,
+      s.toasts[-1])
+
+# DD2 dedupe covers a whole chunk -> chunk skipped without sending, counted honestly
+class EmptyWhenDeduped(CleanServer):
+    pass
+s = Sim(); r = run_forward(s, ids(300), CleanServer(), dedupe=set(range(101, 201)))  # chunk 2 fully duped
+check("DD2 fully-duped chunk skipped", s.toasts[-1] == "Done: 200 forwarded. 100 already there (skipped)." and r['chunks'] == 2 and s.skipped == 100,
+      "chunks=%d %s" % (r['chunks'], s.toasts[-1]))
+
+# DUP1 dry-run counter: same name|size twice (re-upload) and same doc twice (forward) -> counted
+def dupe_key(m):
+    d = m.get('doc')
+    if d:
+        return ("n%s|%d" % (d['name'], d['size'])) if d.get('name') else "d%d" % d['id']
+    p = m.get('photo')
+    return "p%d" % p['id'] if p else None
+def count_dupes(msgs):
+    by = {}
+    for m in msgs:
+        k = dupe_key(m)
+        if k: by[k] = by.get(k, 0) + 1
+    groups = sum(1 for c in by.values() if c > 1)
+    extra = sum(c - 1 for c in by.values() if c > 1)
+    return groups, extra
+fixture = ([{'doc': {'id': i, 'name': 'f%d.mkv' % i, 'size': 1000 + i}} for i in range(1, 101)]
+           + [{'doc': {'id': 9001, 'name': 'f5.mkv', 'size': 1005}}]      # re-uploaded copy of f5
+           + [{'doc': {'id': 9002, 'name': 'f7.mkv', 'size': 1007}}]      # re-uploaded copy of f7
+           + [{'photo': {'id': 42}}, {'photo': {'id': 42}}]               # same photo forwarded twice
+           + [{'doc': {'id': 50, 'name': 'f50.mkv', 'size': 1050}}])      # forwarded copy of f50 (same doc id AND name)
+g, e = count_dupes(fixture)
+check("DUP1 dry-run counts groups and newer copies", g == 4 and e == 4, "groups=%d extra=%d" % (g, e))
 
 fails = [n for n, c, _ in results if not c]
 print("\n%d/%d scenarios passed" % (len(results) - len(fails), len(results)))
