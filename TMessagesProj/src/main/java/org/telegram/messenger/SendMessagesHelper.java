@@ -2442,6 +2442,36 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         }
     }
 
+    /**
+     * v4.54 (his yes): selection-based forwards from locked sources go into the persisted
+     * LockedTransfer queue (progress bar, resume after app kill, rate-limit auto-resume)
+     * instead of the invisible in-memory AyuForward path. All selection forward UIs funnel
+     * through sendMessageSmart/sendMessageSmartChunks, so this one helper covers chat
+     * multi-select, media-gallery select, PhotoViewer and albums at once.
+     * Scheduled and paid forwards keep the in-memory path - they cannot be persisted jobs.
+     * Returns true when the messages were queued.
+     */
+    private boolean enqueueLockedForward(ArrayList<MessageObject> messages, long peer, boolean hideCaption, boolean notify, int scheduleDate, long payStars, MessageObject replyToTopMsg) {
+        if (scheduleDate != 0 || payStars != 0 || messages == null || messages.isEmpty()) {
+            return false;
+        }
+        long srcDialog = messages.get(0).getDialogId();
+        String title = "";
+        if (DialogObject.isUserDialog(srcDialog)) {
+            TLRPC.User u = getMessagesController().getUser(srcDialog);
+            title = u != null ? UserObject.getUserName(u) : "";
+        } else if (DialogObject.isChatDialog(srcDialog)) {
+            TLRPC.Chat c = getMessagesController().getChat(-srcDialog);
+            title = c != null ? c.title : "";
+        }
+        com.radolyn.ayugram.transfer.LockedTransferJob job = com.radolyn.ayugram.transfer.LockedTransferRunner.enqueue(
+                currentAccount, srcDialog, peer, replyToTopMsg != null ? replyToTopMsg.getId() : 0, hideCaption, notify, title, messages);
+        com.radolyn.ayugram.transfer.LockedTransferRunner.start(job, replyToTopMsg);
+        final int count = messages.size();
+        AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Locked transfer queued: " + count + " items. Watch, pause or resume in Locked transfers (queue icon in the chat list).", android.widget.Toast.LENGTH_LONG).show());
+        return true;
+    }
+
     private int sendMessageSmartChunks(ArrayList<ArrayList<MessageObject>> chunks, ArrayList<Boolean> ayuForwardModes, int index, boolean asyncContinuation, final long peer, boolean forwardFromMyName, boolean hideCaption, boolean notify, int scheduleDate, int scheduleRepeatPeriod, MessageObject replyToTopMsg, int video_timestamp, long payStars, long monoForumPeerId, MessageSuggestionParams suggestionParams, Utilities.Callback2<Integer, String> onAsyncFailure) {
         if (index >= chunks.size()) {
             return 0;
@@ -2459,7 +2489,11 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                 });
             };
             if (!offerQueueForOversizeVideo(chunk, peer, replyToTopMsg, hideCaption, notify, scheduleDate, payStars, goAyuChunk)) {
-                goAyuChunk.run();
+                if (enqueueLockedForward(chunk, peer, hideCaption, notify, scheduleDate, payStars, replyToTopMsg)) {
+                    sendMessageSmartChunks(chunks, ayuForwardModes, index + 1, true, peer, forwardFromMyName, hideCaption, notify, scheduleDate, scheduleRepeatPeriod, replyToTopMsg, video_timestamp, payStars, monoForumPeerId, suggestionParams, onAsyncFailure);
+                } else {
+                    goAyuChunk.run();
+                }
             }
             return 0;
         }
@@ -3034,7 +3068,8 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                     }
                 });
             };
-            if (!offerQueueForOversizeVideo(messages, peer, replyToTopMsg, hideCaption, notify, scheduleDate, payStars, goAyu)) {
+            if (!offerQueueForOversizeVideo(messages, peer, replyToTopMsg, hideCaption, notify, scheduleDate, payStars, goAyu)
+                    && !enqueueLockedForward(messages, peer, hideCaption, notify, scheduleDate, payStars, replyToTopMsg)) {
                 goAyu.run();
             }
             return 0;

@@ -738,3 +738,37 @@ def test_v453_static():
 
 
 test_v453_static()
+
+
+# ---------------- v4.54 (all selection-based locked forwards go into the queue) ----------------
+# The v4.52 routing only existed in the media-tab bulk walk; standard selection forwards
+# (chat multi-select, media gallery, PhotoViewer, albums) still ran locked chunks through a
+# fresh in-memory AyuForward, so Locked transfers stayed empty. v4.54 routes them at the
+# shared chokepoint (sendMessageSmart + sendMessageSmartChunks) into the persisted queue.
+# Scheduled and paid forwards keep the in-memory path; the oversize-video question still
+# asks first.
+def test_v454_static():
+    smh = open('TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java', encoding='utf-8').read()
+
+    # the chokepoint helper exists and enqueues + starts with the same runner API
+    assert 'private boolean enqueueLockedForward(' in smh
+    assert 'LockedTransferRunner.enqueue(\n                currentAccount, srcDialog, peer, replyToTopMsg != null ? replyToTopMsg.getId() : 0, hideCaption, notify, title, messages);' in smh
+    assert 'LockedTransferRunner.start(job, replyToTopMsg);' in smh
+    assert '"Locked transfer queued: " + count + " items.' in smh
+
+    # scheduled/paid forwards are excluded (cannot be persisted jobs)
+    assert 'if (scheduleDate != 0 || payStars != 0 || messages == null || messages.isEmpty()) {' in smh
+
+    # both locked branches route through it, oversize question keeps priority
+    assert '&& !enqueueLockedForward(messages, peer, hideCaption, notify, scheduleDate, payStars, replyToTopMsg)) {' in smh
+    assert 'if (enqueueLockedForward(chunk, peer, hideCaption, notify, scheduleDate, payStars, replyToTopMsg)) {' in smh
+    assert smh.count('offerQueueForOversizeVideo(chunk, peer, replyToTopMsg, hideCaption, notify, scheduleDate, payStars, goAyuChunk)') == 1
+    assert smh.count('offerQueueForOversizeVideo(messages, peer, replyToTopMsg, hideCaption, notify, scheduleDate, payStars, goAyu)') == 1
+
+    # the chunk walk continues after enqueueing (queue serializes the jobs)
+    assert smh.count('sendMessageSmartChunks(chunks, ayuForwardModes, index + 1, true, peer') >= 2
+
+    print("v4.54 static: 2/2")
+
+
+test_v454_static()
