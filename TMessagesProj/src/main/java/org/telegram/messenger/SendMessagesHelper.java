@@ -2653,6 +2653,8 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         bulkForwardChunkDelayMs = BULK_FORWARD_CHUNK_DELAY_MIN_MS;
         bulkForwardDedupe = dedupe;
         bulkForwardSkipped = 0;
+        bulkForwardQueued = 0;
+        bulkForwardQueueStarted = false;
         bulkRunBegin(ids.length - from, srcDialog, peer, dedupe != null, dedupe != null ? dedupe.mediaScanned : 0);
         forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, 0, 0, 0);
     }
@@ -2713,6 +2715,10 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
 
     private BulkForwardDedupe bulkForwardDedupe;
     private int bulkForwardSkipped;
+    // v4.52 (his yes): how many items were handed to the LockedTransfer queue instead of the
+    // in-memory AyuForward path, and whether the queue was kicked for this walk.
+    private int bulkForwardQueued;
+    private boolean bulkForwardQueueStarted;
 
     private static android.os.PowerManager.WakeLock bulkForwardWakeLock;
 
@@ -2808,12 +2814,21 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             // after "not all coming through"). No overlay, no per-chunk toasts (v4.40 stands).
             final int total = ids.length;
             final int skipped = bulkForwardSkipped;
+            final int queued = bulkForwardQueued;
             final String skipNote = skipped > 0 ? " " + skipped + " already there (skipped)." : "";
+            final String queueNote = queued > 0 ? " " + queued + " locked item(s) queued in Locked transfers." : "";
+            final int missing = total - sentSoFar - skipped - queued;
             final String finalText;
-            if (sentSoFar + skipped >= total) {
-                finalText = skipped > 0 ? "Done: " + sentSoFar + " forwarded." + skipNote : "Forwarded all " + total + ".";
+            if (missing <= 0) {
+                if (sentSoFar > 0) {
+                    finalText = "Done: " + sentSoFar + " forwarded." + skipNote + queueNote;
+                } else if (queued > 0) {
+                    finalText = "Queued " + queued + " locked item(s) in Locked transfers." + skipNote;
+                } else {
+                    finalText = skipped > 0 ? "Done: 0 forwarded." + skipNote : "Forwarded all " + total + ".";
+                }
             } else {
-                finalText = "Forwarded " + sentSoFar + " of " + total + " - " + (total - sentSoFar - skipped) + " did not go through (deleted or blocked)." + skipNote;
+                finalText = "Forwarded " + sentSoFar + " of " + total + " - " + missing + " did not go through (deleted or blocked)." + skipNote + queueNote;
             }
             bulkRunEnd(finalText);
             AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, finalText, android.widget.Toast.LENGTH_LONG).show());
@@ -2891,6 +2906,30 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             AndroidUtilities.runOnUIThread(() -> {
                 if (list.isEmpty()) {
                     bulkRunNote("chunk " + (from / 100 + 1) + ": nothing usable (" + chunkSkippedFinal + " skipped, rest deleted)");
+                    AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, to, peer, forwardFromMyName, topMsgId, sentSoFar, restTail), bulkForwardChunkDelayMs);
+                    return;
+                }
+                // v4.52 (his yes): a chunk that needs the locked (AyuForward) path goes into the
+                // persisted LockedTransfer queue - jobs show in "Locked transfers" with progress
+                // and resume after an app kill. The in-memory AyuForward path showed nothing there.
+                if (hasAyuForwardMessages(list)) {
+                    String srcTitle = "";
+                    if (DialogObject.isUserDialog(srcDialog)) {
+                        TLRPC.User srcUser = getMessagesController().getUser(srcDialog);
+                        srcTitle = srcUser != null ? UserObject.getUserName(srcUser) : "";
+                    } else if (DialogObject.isChatDialog(srcDialog)) {
+                        TLRPC.Chat srcChat = getMessagesController().getChat(-srcDialog);
+                        srcTitle = srcChat != null ? srcChat.title : "";
+                    }
+                    com.radolyn.ayugram.transfer.LockedTransferJob lockedJob = com.radolyn.ayugram.transfer.LockedTransferRunner.enqueue(
+                            currentAccount, srcDialog, peer, topMsgId, false, true, srcTitle, list);
+                    bulkForwardQueued += list.size();
+                    bulkRunNote("chunk " + (from / 100 + 1) + ": " + list.size() + " locked item(s) queued to Locked transfers");
+                    if (!bulkForwardQueueStarted) {
+                        bulkForwardQueueStarted = true;
+                        AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Locked source: forwarding runs in Locked transfers (queue icon in the chat list).", android.widget.Toast.LENGTH_LONG).show());
+                        com.radolyn.ayugram.transfer.LockedTransferRunner.start(lockedJob, null);
+                    }
                     AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, to, peer, forwardFromMyName, topMsgId, sentSoFar, restTail), bulkForwardChunkDelayMs);
                     return;
                 }

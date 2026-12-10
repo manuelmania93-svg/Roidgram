@@ -622,3 +622,28 @@ def test_v451_static():
 
 
 test_v451_static()
+
+
+# ---------------- v4.52 (locked chunks -> LockedTransfer queue) ----------------
+# Bulk-forward chunks that need the locked (AyuForward) path are enqueued as persisted
+# LockedTransfer jobs (visible in "Locked transfers", resumable) instead of the in-memory
+# AyuForward path. Counting stays honest: queued items are reported separately from sent.
+def test_v452_static():
+    smh = open('TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java', encoding='utf-8').read()
+
+    # routing: locked chunk -> enqueue + start once, walk continues
+    assert 'if (hasAyuForwardMessages(list)) {' in smh
+    assert 'LockedTransferRunner.enqueue(\n                            currentAccount, srcDialog, peer, topMsgId, false, true, srcTitle, list);' in smh
+    assert 'LockedTransferRunner.start(lockedJob, null);' in smh
+    assert 'if (!bulkForwardQueueStarted) {' in smh
+
+    # accounting: queued tracked and part of the final count
+    assert 'private int bulkForwardQueued;' in smh
+    assert 'bulkForwardQueued = 0;' in smh
+    assert 'final int missing = total - sentSoFar - skipped - queued;' in smh
+    assert 'locked item(s) queued in Locked transfers.' in smh
+
+    print("v4.52 static: 2/2")
+
+
+test_v452_static()
