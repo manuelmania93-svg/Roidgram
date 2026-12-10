@@ -542,3 +542,40 @@ def test_v449_static():
 
 test_v449_delete()
 test_v449_static()
+
+
+# ---------------- v4.50 (Resync from server) ----------------
+# Per-chat action: storage-only wipe of one dialog (MessagesStorage.deleteDialog(did, 1) -
+# NO server request), forum topics reset (memory + topics table), dialogsNeedReload.
+def test_v450_static():
+    mc = open('TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java', encoding='utf-8').read()
+    tc = open('TMessagesProj/src/main/java/org/telegram/messenger/TopicsController.java', encoding='utf-8').read()
+    da = open('TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java', encoding='utf-8').read()
+
+    # entry point: long-press preview menu item + confirm dialog -> resyncDialogFromServer
+    assert 'resyncItem.setTextAndIcon("Resync from server", R.drawable.msg_retry)' in da
+    assert "getMessagesController().resyncDialogFromServer(dialogId)" in da
+    assert 'resyncBuilder.setPositiveButton("Resync"' in da
+
+    # the wipe is storage-level only; the new code must NOT issue a server delete
+    i = mc.index('public void resyncDialogFromServer(final long did)')
+    body = mc[i:i+2600]
+    assert 'getMessagesStorage().deleteDialog(did, 1);' in body
+    assert 'AND mid < 0' in body and 'Resync cancelled' in body  # unsent/local-only guard runs before the wipe
+    assert 'deleteHistory' not in body and 'sendRequest' not in body
+    assert 'getTopicsController().resetChatTopics(chat.id);' in body
+    assert 'NotificationCenter.dialogsNeedReload' in body
+
+    # forum reset: clears the in-memory maps, the topics table rows, then refetches from server
+    j = tc.index('public void resetChatTopics(final long chatId)')
+    tbody = tc[j:j+1400]
+    for needle in ('topicsByChatId.remove(chatId)', 'topicsMapByChatId.remove(chatId)',
+                   'endIsReached.delete(chatId)', 'offsets.remove(chatId)',
+                   'DELETE FROM topics WHERE did = ',
+                   'loadTopics(chatId, false, LOAD_TYPE_PRELOAD)'):
+        assert needle in tbody, needle
+
+    print("v4.50 static: 3/3")
+
+
+test_v450_static()

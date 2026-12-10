@@ -9293,6 +9293,23 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
 
         if (!isCommunityCell) {
+            // v4.50: local-only resync - re-download this chat's messages from the server.
+            ActionBarMenuSubItem resyncItem = new ActionBarMenuSubItem(getParentActivity(), false, true);
+            resyncItem.setTextAndIcon("Resync from server", R.drawable.msg_retry);
+            resyncItem.setMinimumWidth(160);
+            resyncItem.setOnClickListener(e -> {
+                finishPreviewFragment();
+                AlertDialog.Builder resyncBuilder = new AlertDialog.Builder(getParentActivity());
+                resyncBuilder.setTitle("Resync from server");
+                resyncBuilder.setMessage("Clears this chat's locally stored messages and downloads them again from Telegram the next time you open it. Nothing is deleted on the server. Downloaded media files are kept.");
+                resyncBuilder.setPositiveButton("Resync", (d, w) -> getMessagesController().resyncDialogFromServer(dialogId));
+                resyncBuilder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+                showDialog(resyncBuilder.create());
+            });
+            previewMenu[0].addView(resyncItem);
+        }
+
+        if (!isCommunityCell) {
             ActionBarMenuSubItem deleteItem = new ActionBarMenuSubItem(getParentActivity(), false, true);
             deleteItem.setIconColor(getThemedColor(Theme.key_text_RedRegular));
             deleteItem.setTextColor(getThemedColor(Theme.key_text_RedBold));

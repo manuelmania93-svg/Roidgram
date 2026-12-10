@@ -10064,6 +10064,49 @@ public class MessagesController extends BaseController implements NotificationCe
         AndroidUtilities.runOnUIThread(() -> getTopicsController().reloadTopics(channelId, stubs, null));
     }
 
+    // v4.50: local-only resync. Wipes ONE dialog's cached messages (NO server request) so the
+    // chat re-pulls from the server on next open; forum topic metadata (incl. a stale
+    // totalMessagesCount) is dropped and refetched as well. Dialog row, settings, drafts,
+    // downloaded media files and all other chats are kept.
+    public void resyncDialogFromServer(final long did) {
+        // Guard first: unsent, failed or otherwise local-only messages (mid < 0) exist ONLY in
+        // this database - a wipe would erase them silently, so refuse instead.
+        getMessagesStorage().getStorageQueue().postRunnable(() -> {
+            int localOnly = 0;
+            SQLiteCursor cursor = null;
+            try {
+                cursor = getMessagesStorage().getDatabase().queryFinalized("SELECT COUNT(*) FROM messages_v2 WHERE uid = " + did + " AND mid < 0");
+                if (cursor.next()) {
+                    localOnly = cursor.intValue(0);
+                }
+            } catch (Exception e) {
+                FileLog.e(e);
+            } finally {
+                if (cursor != null) {
+                    cursor.dispose();
+                }
+            }
+            if (localOnly > 0) {
+                final int n = localOnly;
+                AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext,
+                        "Resync cancelled: this chat has " + n + " unsent or local-only message(s). Send or delete them first - a resync would erase them.",
+                        android.widget.Toast.LENGTH_LONG).show());
+                return;
+            }
+            getMessagesStorage().deleteDialog(did, 1);
+            final TLRPC.Chat chat = DialogObject.isChatDialog(did) ? getChat(-did) : null;
+            AndroidUtilities.runOnUIThread(() -> {
+                if (chat != null && chat.forum) {
+                    getTopicsController().resetChatTopics(chat.id);
+                }
+                getNotificationCenter().postNotificationName(NotificationCenter.dialogsNeedReload, true);
+                android.widget.Toast.makeText(ApplicationLoader.applicationContext,
+                        "Local copies cleared. Open the chat to download it again from the server.",
+                        android.widget.Toast.LENGTH_LONG).show();
+            });
+        });
+    }
+
     public void revertWelcomeEphemeralMessage(MessageObject ephemeralMessage) {
         if (ephemeralMessage == null) {
             return;

@@ -1015,6 +1015,33 @@ public class TopicsController extends BaseController {
 //        return topicsLoadOffset;
     }
 
+    // v4.50: drop every cached topic (memory + db) of one chat and refetch the list from the
+    // server. Used by the per-chat "Resync from server" action so stale topic metadata (e.g.
+    // totalMessagesCount) comes back matching the server.
+    public void resetChatTopics(final long chatId) {
+        final ArrayList<TLRPC.TL_forumTopic> removed = topicsByChatId.remove(chatId);
+        topicsMapByChatId.remove(chatId);
+        topicsIsLoading.delete(chatId);
+        endIsReached.delete(chatId);
+        offsets.remove(chatId);
+        if (removed != null) {
+            for (int i = 0; i < removed.size(); i++) {
+                final TLRPC.TL_forumTopic t = removed.get(i);
+                if (t != null) {
+                    topicsByTopMsgId.remove(messageHash(t.top_message, chatId));
+                }
+            }
+        }
+        getMessagesStorage().getStorageQueue().postRunnable(() -> {
+            try {
+                getMessagesStorage().getDatabase().executeFast("DELETE FROM topics WHERE did = " + (-chatId)).stepThis().dispose();
+            } catch (Exception e) {
+                FileLog.e(e);
+            }
+            AndroidUtilities.runOnUIThread(() -> loadTopics(chatId, false, LOAD_TYPE_PRELOAD));
+        });
+    }
+
     public void saveLoadOffset(long chatId, int lastMessageId, int lastMessageDate, long lastTopicId) {
         TopicsLoadOffset offset = new TopicsLoadOffset();
         offset.lastMessageId = lastMessageId;
