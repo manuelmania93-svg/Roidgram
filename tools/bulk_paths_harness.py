@@ -579,3 +579,46 @@ def test_v450_static():
 
 
 test_v450_static()
+
+
+# ---------------- v4.51 (search-walk pacing + persisted forward tail) ----------------
+# 1) The bulk-select search/filter walk pauses BETWEEN pages (adaptive 350ms..3s) instead of
+#    firing messages.search back-to-back, which tripped escalating flood control and ended an
+#    8000-item walk at ~2000 via the stall guard.
+# 2) The remaining tail of a bulk forward is persisted before every 100-chunk (v4.48 remainder
+#    pattern, pending-task type 104) and replayed on the next app start; a dedupe run re-scans
+#    the target before replaying so the pre-kill part is not duplicated.
+def test_v451_static():
+    sml = open('TMessagesProj/src/main/java/org/telegram/ui/Components/SharedMediaLayout.java', encoding='utf-8').read()
+    smh = open('TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java', encoding='utf-8').read()
+    ms = open('TMessagesProj/src/main/java/org/telegram/messenger/MessagesStorage.java', encoding='utf-8').read()
+
+    # pacing: constants, flood bump, and the delayed next-page call
+    assert 'BULK_PAGE_DELAY_MIN_MS = 350' in sml and 'BULK_PAGE_DELAY_MAX_MS = 3000' in sml
+    assert 'bulkPageDelayMs = Math.min(BULK_PAGE_DELAY_MAX_MS, bulkPageDelayMs + 750);' in sml
+    assert 'runOnUIThread(() -> bulkLoadPage(tab, lastId, total), pageDelay);' in sml
+
+    # tail persisted before each chunk; natural end consumes it
+    assert 'final long freshTail = persistForwardTail(srcDialog, peer, topMsgId, forwardFromMyName, bulkForwardDedupe != null, ids, from);' in smh
+    assert 'data.writeInt32(104);' in smh
+    i = smh.index('final int sentSoFar, final int errRetries, final long tailTaskId) {')
+    worker = smh[i:i+9000]
+    assert 'getMessagesStorage().removePendingTask(tailTaskId);' in worker
+    assert worker.count('restTail') >= 6  # declaration + 5 threaded recursions
+
+    # replay: consumes the old task, re-scans the target when dedupe was on
+    j = smh.index('public void replayForwardTail(')
+    body = smh[j:j+1800]
+    assert 'getMessagesStorage().removePendingTask(taskId);' in body
+    assert 'collectTargetMedia(peer, topMsgId, dedupe, null, ok ->' in body
+
+    # replay wired into pending-task loading with bounds check
+    k = ms.index('case 104: {')
+    cbody = ms[k:k+1500]
+    assert 'fwdCount <= 0 || fwdCount > 200000' in cbody
+    assert 'getSendMessagesHelper().replayForwardTail(fwdSrc, fwdPeer, fwdTopicId, fwdByName, fwdDedupe, fwdIds, taskId)' in cbody
+
+    print("v4.51 static: 3/3")
+
+
+test_v451_static()

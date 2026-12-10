@@ -1127,6 +1127,26 @@ public class MessagesStorage extends BaseController {
                                 }
                                 break;
                             }
+                            case 104: {
+                                // v4.51: persisted tail of an interrupted bulk forward (see
+                                // SendMessagesHelper.persistForwardTail / replayForwardTail).
+                                long fwdSrc = data.readInt64(false);
+                                long fwdPeer = data.readInt64(false);
+                                int fwdTopicId = data.readInt32(false);
+                                boolean fwdByName = data.readBool(false);
+                                boolean fwdDedupe = data.readBool(false);
+                                int fwdCount = data.readInt32(false);
+                                if (fwdCount <= 0 || fwdCount > 200000) {
+                                    removePendingTask(taskId);
+                                    break;
+                                }
+                                int[] fwdIds = new int[fwdCount];
+                                for (int i = 0; i < fwdCount; i++) {
+                                    fwdIds[i] = data.readInt32(false);
+                                }
+                                AndroidUtilities.runOnUIThread(() -> getSendMessagesHelper().replayForwardTail(fwdSrc, fwdPeer, fwdTopicId, fwdByName, fwdDedupe, fwdIds, taskId));
+                                break;
+                            }
                             case 9: {
                                 long did = data.readInt64(false);
                                 TLRPC.InputPeer peer = TLRPC.InputPeer.TLdeserialize(data, data.readInt32(false), false);

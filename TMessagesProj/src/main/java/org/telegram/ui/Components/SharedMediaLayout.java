@@ -7943,6 +7943,12 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
     private long bulkDialogId;
     private int bulkRetries;
     private int bulkStalls;
+    // v4.51 (his yes): adaptive pause BETWEEN search pages. Fired back-to-back, the
+    // messages.search walk tripped escalating flood control, which then returned
+    // degraded/duplicated pages and the stall guard ended an 8000-item walk at ~2000.
+    private static final long BULK_PAGE_DELAY_MIN_MS = 350;
+    private static final long BULK_PAGE_DELAY_MAX_MS = 3000;
+    private long bulkPageDelayMs = BULK_PAGE_DELAY_MIN_MS;
     private long bulkStartTime;
     private int bulkStartCount;
     private AlertDialog bulkProgressDialog;
@@ -7961,6 +7967,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
         bulkDialogId = dialog_id;
         bulkRetries = 0;
         bulkStalls = 0;
+        bulkPageDelayMs = BULK_PAGE_DELAY_MIN_MS;
         bulkLoading = true;
         for (int a = 0; a < 2; a++) {
             for (int b = 0; b < selectedFiles[a].size(); b++) {
@@ -8026,6 +8033,8 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
             if (error != null) {
                 if (error.text != null && error.text.startsWith("FLOOD_WAIT_")) {
                     int wait = Math.max(1, Utilities.parseInt(error.text.substring("FLOOD_WAIT_".length())));
+                    // v4.51: a flood wait means the pages are coming too fast - slow the walk down.
+                    bulkPageDelayMs = Math.min(BULK_PAGE_DELAY_MAX_MS, bulkPageDelayMs + 750);
                     if (bulkProgressDialog != null) {
                         bulkProgressDialog.setMessage("Found " + bulkCount + ". Telegram asks to wait " + wait + " s, continuing automatically.");
                     }
@@ -8080,7 +8089,11 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
             if (bulkProgressDialog != null) {
                 bulkProgressDialog.setMessage(bulkProgressText(total));
             }
-            bulkLoadPage(tab, lastId, total);
+            // v4.51: pause before the next page (see BULK_PAGE_DELAY_*), then relax the pause
+            // a little while pages keep moving.
+            final long pageDelay = bulkPageDelayMs;
+            bulkPageDelayMs = Math.max(BULK_PAGE_DELAY_MIN_MS, bulkPageDelayMs - 100);
+            AndroidUtilities.runOnUIThread(() -> bulkLoadPage(tab, lastId, total), pageDelay);
         }));
     }
 

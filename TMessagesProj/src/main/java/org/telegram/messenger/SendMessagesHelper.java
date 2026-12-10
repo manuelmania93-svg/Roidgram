@@ -2654,7 +2654,61 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         bulkForwardDedupe = dedupe;
         bulkForwardSkipped = 0;
         bulkRunBegin(ids.length - from, srcDialog, peer, dedupe != null, dedupe != null ? dedupe.mediaScanned : 0);
-        forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, 0, 0);
+        forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, 0, 0, 0);
+    }
+
+    // v4.51 (his yes): persist the REMAINING tail of a bulk forward before every 100-chunk,
+    // same pattern as the v4.48 delete remainder. The in-memory walk dies with the process;
+    // without this, an app kill (aggressive ROM, swipe-away) silently dropped the un-started
+    // tail. Replayed from MessagesStorage.loadPendingTasks (task type 104) on the next start.
+    private long persistForwardTail(final long srcDialog, final long peer, final int topMsgId, final boolean forwardFromMyName, final boolean dedupeOn, final int[] ids, final int from) {
+        try {
+            final int count = ids.length - from;
+            if (count <= 0) {
+                return 0;
+            }
+            NativeByteBuffer data = new NativeByteBuffer(36 + 4 * count);
+            data.writeInt32(104);
+            data.writeInt64(srcDialog);
+            data.writeInt64(peer);
+            data.writeInt32(topMsgId);
+            data.writeBool(forwardFromMyName);
+            data.writeBool(dedupeOn);
+            data.writeInt32(count);
+            for (int i = from; i < ids.length; i++) {
+                data.writeInt32(ids[i]);
+            }
+            return getMessagesStorage().createPendingTask(data);
+        } catch (Throwable t) {
+            FileLog.e(t);
+            return 0;
+        }
+    }
+
+    // v4.51: entry from MessagesStorage.loadPendingTasks after an app kill. The old task is
+    // consumed; the walk re-persists its own tail as it goes. Dedupe was per-run and is lost
+    // with the process, so a dedupe run re-scans the target first (picks up everything the
+    // pre-kill part already delivered - no duplicates from the replay).
+    public void replayForwardTail(final long srcDialog, final long peer, final int topMsgId, final boolean forwardFromMyName, final boolean dedupeOn, final int[] ids, final long taskId) {
+        getMessagesStorage().removePendingTask(taskId);
+        if (ids.length == 0) {
+            return;
+        }
+        bulkRunNote("replaying persisted tail: " + ids.length + " ids left");
+        AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Resuming an interrupted bulk forward: " + ids.length + " messages left.", android.widget.Toast.LENGTH_LONG).show());
+        if (dedupeOn) {
+            final BulkForwardDedupe dedupe = new BulkForwardDedupe();
+            collectTargetMedia(peer, topMsgId, dedupe, null, ok -> {
+                if (ok) {
+                    forwardIdsInBatches(srcDialog, ids, 0, peer, forwardFromMyName, topMsgId, dedupe);
+                } else {
+                    AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Target check failed - resuming without dedupe.", android.widget.Toast.LENGTH_LONG).show());
+                    forwardIdsInBatches(srcDialog, ids, 0, peer, forwardFromMyName, topMsgId);
+                }
+            });
+        } else {
+            forwardIdsInBatches(srcDialog, ids, 0, peer, forwardFromMyName, topMsgId);
+        }
     }
 
     private BulkForwardDedupe bulkForwardDedupe;
@@ -2739,13 +2793,17 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         }
     }
 
-    private void forwardIdsInBatches(final long srcDialog, final int[] ids, final int from, final long peer, final boolean forwardFromMyName, final int topMsgId, final int sentSoFar) {
-        forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, sentSoFar, 0);
+    private void forwardIdsInBatches(final long srcDialog, final int[] ids, final int from, final long peer, final boolean forwardFromMyName, final int topMsgId, final int sentSoFar, final long tailTaskId) {
+        forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, sentSoFar, 0, tailTaskId);
     }
 
-    private void forwardIdsInBatches(final long srcDialog, final int[] ids, final int from, final long peer, final boolean forwardFromMyName, final int topMsgId, final int sentSoFar, final int errRetries) {
+    private void forwardIdsInBatches(final long srcDialog, final int[] ids, final int from, final long peer, final boolean forwardFromMyName, final int topMsgId, final int sentSoFar, final int errRetries, final long tailTaskId) {
         if (from >= ids.length) {
             releaseBulkForwardWakeLock();
+            // v4.51: the walk finished - the persisted tail is consumed.
+            if (tailTaskId != 0) {
+                getMessagesStorage().removePendingTask(tailTaskId);
+            }
             // v4.43: ONE final count toast for a bulk forward so a shortfall is visible (his ask
             // after "not all coming through"). No overlay, no per-chunk toasts (v4.40 stands).
             final int total = ids.length;
@@ -2761,6 +2819,14 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, finalText, android.widget.Toast.LENGTH_LONG).show());
             return;
         }
+        // v4.51: store the remaining tail BEFORE this chunk (v4.48 remainder pattern). On a
+        // final error stop the task is KEPT so the next app start replays the rest; the natural
+        // end above removes it.
+        final long freshTail = persistForwardTail(srcDialog, peer, topMsgId, forwardFromMyName, bulkForwardDedupe != null, ids, from);
+        if (freshTail != 0 && tailTaskId != 0) {
+            getMessagesStorage().removePendingTask(tailTaskId);
+        }
+        final long restTail = freshTail != 0 ? freshTail : tailTaskId;
         final int to = Math.min(ids.length, from + 100);
         final ArrayList<Integer> inputIds = new ArrayList<>();
         for (int i = from; i < to; i++) {
@@ -2785,13 +2851,13 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                     bulkRunNote("flood wait " + waitSec + "s at " + from + "/" + ids.length);
                     AndroidUtilities.runOnUIThread(() -> {
                         android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Telegram asks to wait " + waitSec + " s. Forwarding continues automatically.", android.widget.Toast.LENGTH_LONG).show();
-                        AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, sentSoFar), (waitSec + 1) * 1000L);
+                        AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, sentSoFar, restTail), (waitSec + 1) * 1000L);
                     });
                 } else if (errRetries < 3) {
                     // v4.45: transient fetch errors (timeouts, network stalls) retry with backoff
                     // instead of killing an 8-minute walk on one hiccup.
                     final int delaySec = (errRetries + 1) * 15;
-                    AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, sentSoFar, errRetries + 1), delaySec * 1000L);
+                    AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, sentSoFar, errRetries + 1, restTail), delaySec * 1000L);
                 } else {
                     releaseBulkForwardWakeLock();
                     bulkRunEnd("stopped at " + from + "/" + ids.length + " (fetch error, retried)");
@@ -2825,14 +2891,14 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             AndroidUtilities.runOnUIThread(() -> {
                 if (list.isEmpty()) {
                     bulkRunNote("chunk " + (from / 100 + 1) + ": nothing usable (" + chunkSkippedFinal + " skipped, rest deleted)");
-                    AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, to, peer, forwardFromMyName, topMsgId, sentSoFar), bulkForwardChunkDelayMs);
+                    AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, to, peer, forwardFromMyName, topMsgId, sentSoFar, restTail), bulkForwardChunkDelayMs);
                     return;
                 }
                 forwardChunkHook = ok -> {
                     if (!ok) {
                         if (errRetries < 3) {
                             final int delaySec = (errRetries + 1) * 15;
-                            AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, sentSoFar, errRetries + 1), delaySec * 1000L);
+                            AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, sentSoFar, errRetries + 1, restTail), delaySec * 1000L);
                         } else {
                             releaseBulkForwardWakeLock();
                             bulkRunEnd("stopped at " + from + "/" + ids.length + " (send error, retried)");
@@ -2843,7 +2909,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                     bulkRunNote("chunk " + (from / 100 + 1) + ": forwarded=" + forwardChunkLastSent + " skipped=" + chunkSkippedFinal);
                     final int newTotal = sentSoFar + forwardChunkLastSent;
                     noteBulkForwardSuccess();
-                    AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, to, peer, forwardFromMyName, topMsgId, newTotal), bulkForwardChunkDelayMs);
+                    AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, to, peer, forwardFromMyName, topMsgId, newTotal, restTail), bulkForwardChunkDelayMs);
                 };
                 sendMessage(list, peer, forwardFromMyName, false, true, 0, topMsgId != 0 ? topicRootMessage(currentAccount, peer, topMsgId) : null, -1, 0);
                 forwardChunkHook = null;
