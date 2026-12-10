@@ -534,7 +534,7 @@ def test_v449_static():
     # topic counter refresh wired into both settled exits and built as a stub reloadTopics
     assert mc.count('refreshForumTopicCountAfterBulkDelete(channelId, topicId);') == 2
     assert 'private void refreshForumTopicCountAfterBulkDelete(final long channelId, final int topicId)' in mc
-    assert 'TopicsController.getInstance(currentAccount).reloadTopics(channelId, stubs, null)' in mc
+    assert 'getTopicsController().reloadTopics(channelId, stubs, null)' in mc
     assert 't.id = topicId;' in mc
 
     print("v4.49 static: 4/4")

@@ -10061,7 +10061,7 @@ public class MessagesController extends BaseController implements NotificationCe
         t.from_id = ChatObject.isMonoForum(chat) ? getPeer(topicId) : getPeer(getUserConfig().getClientUserId());
         t.notify_settings = new TLRPC.TL_peerNotifySettings();
         stubs.add(t);
-        AndroidUtilities.runOnUIThread(() -> TopicsController.getInstance(currentAccount).reloadTopics(channelId, stubs, null));
+        AndroidUtilities.runOnUIThread(() -> getTopicsController().reloadTopics(channelId, stubs, null));
     }
 
     public void revertWelcomeEphemeralMessage(MessageObject ephemeralMessage) {
