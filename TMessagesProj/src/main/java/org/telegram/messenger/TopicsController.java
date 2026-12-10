@@ -1019,7 +1019,8 @@ public class TopicsController extends BaseController {
     // server. Used by the per-chat "Resync from server" action so stale topic metadata (e.g.
     // totalMessagesCount) comes back matching the server.
     public void resetChatTopics(final long chatId) {
-        final ArrayList<TLRPC.TL_forumTopic> removed = topicsByChatId.remove(chatId);
+        final ArrayList<TLRPC.TL_forumTopic> removed = topicsByChatId.get(chatId);
+        topicsByChatId.remove(chatId);
         topicsMapByChatId.remove(chatId);
         topicsIsLoading.delete(chatId);
         endIsReached.delete(chatId);
