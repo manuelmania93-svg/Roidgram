@@ -602,7 +602,7 @@ def test_v451_static():
     assert 'final long freshTail = persistForwardTail(srcDialog, peer, topMsgId, forwardFromMyName, bulkForwardDedupe != null, ids, from);' in smh
     assert 'data.writeInt32(104);' in smh
     i = smh.index('final int sentSoFar, final int errRetries, final long tailTaskId) {')
-    worker = smh[i:i+9000]
+    worker = smh[i:i+12000]  # window covers the whole worker incl. v4.53 routing growth
     assert 'getMessagesStorage().removePendingTask(tailTaskId);' in worker
     assert worker.count('restTail') >= 6  # declaration + 5 threaded recursions
 
@@ -632,16 +632,18 @@ def test_v452_static():
     smh = open('TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java', encoding='utf-8').read()
 
     # routing: locked chunk -> enqueue + start once, walk continues
-    assert 'if (hasAyuForwardMessages(list)) {' in smh
-    assert 'LockedTransferRunner.enqueue(\n                            currentAccount, srcDialog, peer, topMsgId, false, true, srcTitle, list);' in smh
-    assert 'LockedTransferRunner.start(lockedJob, null);' in smh
+    # (v4.53 merged the condition with the monitored branch; locked chunks still enqueue
+    # with reupload=true via lockedChunk)
+    assert 'hasAyuForwardMessages(list)' in smh
+    assert 'LockedTransferRunner.enqueue(\n                            currentAccount, srcDialog, peer, topMsgId, false, true, srcTitle, list, lockedChunk);' in smh
+    assert 'LockedTransferRunner.start(queuedJob, null);' in smh
     assert 'if (!bulkForwardQueueStarted) {' in smh
 
     # accounting: queued tracked and part of the final count
     assert 'private int bulkForwardQueued;' in smh
     assert 'bulkForwardQueued = 0;' in smh
     assert 'final int missing = total - sentSoFar - skipped - queued;' in smh
-    assert 'locked item(s) queued in Locked transfers.' in smh
+    assert 'item(s) queued in Locked transfers.' in smh  # wording generalized in v4.53 (locked + monitored)
 
     print("v4.52 static: 2/2")
 
@@ -673,8 +675,9 @@ def test_v452b_static():
     assert "job.states[i] == LockedTransferJob.FAILED" in r
     assert "job.states[i] = LockedTransferJob.PENDING" in r
 
-    # progress resets the counter; fresh start resets it
-    assert r.count('autoResumeRetries = 0;') == 2
+    # progress resets the counter; fresh start resets it (v4.53's forward-mode success
+    # adds a third reset site)
+    assert r.count('autoResumeRetries = 0;') >= 2
 
     # user stop during the wait still wins (delayed step() handles it)
     assert 'if (current == job) {\n                step();' in r
@@ -683,3 +686,55 @@ def test_v452b_static():
 
 
 test_v452b_static()
+
+
+# ---------------- v4.53 (monitored native forward queue for >1000 bulks) ----------------
+# Unlocked bulk forwards strictly over 1000 items automatically go through the monitored
+# queue (progress, resume, rate-limit handling) as NATIVE forwards - TL_messages_forwardMessages
+# per batch with a real server ack, keeping "Forwarded from". 1000 and below stay native
+# fire-and-forget. FLOOD_WAIT on the send is exact here, so the shared auto-resume waits the
+# precise duration. A bad id is isolated (batch retried one by one) and marked failed.
+def test_v453_static():
+    smh = open('TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java', encoding='utf-8').read()
+    job = open('TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/LockedTransferJob.java', encoding='utf-8').read()
+    store = open('TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/LockedTransferStore.java', encoding='utf-8').read()
+    runner = open('TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/LockedTransferRunner.java', encoding='utf-8').read()
+
+    # threshold: strictly >1000, evaluated per walk entry
+    assert 'bulkForwardMonitored = ids.length - from > 1000;' in smh
+    assert 'private boolean bulkForwardMonitored;' in smh
+
+    # chunk size 250 for monitored runs, 100 otherwise
+    assert 'bulkForwardMonitored ? 250 : 100' in smh
+
+    # routing: locked or monitored chunks enqueue; monitored passes reupload=false
+    assert 'if (hasAyuForwardMessages(list) || bulkForwardMonitored) {' in smh
+    assert 'srcTitle, list, lockedChunk);' in smh
+    assert '"Large bulk: forwarding runs monitored in Locked transfers (progress + resume)."' in smh
+
+    # job mode flag, persisted backward-compatibly (old jobs default to reupload)
+    assert 'public boolean reupload = true;' in job
+    assert 'public int requeueInflight()' in job
+    assert 'o.put("reupload", j.reupload);' in store
+    assert 'j.reupload = o.optBoolean("reupload", true);' in store
+
+    # runner: forward-mode branch + native forward sender with real ack
+    assert 'stepNativeForward(job);' in runner
+    assert 'new TLRPC.TL_messages_forwardMessages()' in runner
+    assert 'req.silent = !job.notify' in runner
+    assert 'req.drop_author = job.hideCaption' in runner
+    assert 'req.top_msg_id = job.threadId;' in runner
+
+    # FLOOD_WAIT on send: exact duration via the shared auto-resume; nothing was delivered
+    # so the batch goes back to pending (not uncertain)
+    assert 'job.requeueInflight();\n                autoResumeBatch(job, error.text);' in runner
+
+    # bad-id isolation: multi-id batch retries one by one, single failure is skipped
+    assert 'private static boolean forwardIsolate;' in runner
+    assert 'final int limit = forwardIsolate ? 1 : 10;' in runner
+    assert 'forwardIsolate = true;' in runner
+
+    print("v4.53 static: 2/2")
+
+
+test_v453_static()

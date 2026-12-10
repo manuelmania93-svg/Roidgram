@@ -50,6 +50,9 @@ public class LockedTransferRunner {
     private static String status = "";
     private static int failStreak;
     private static int autoResumeRetries;
+    // v4.53: after a multi-id forward batch fails on one bad id, the next batch carries a
+    // single id so the bad one is isolated and marked failed instead of blocking the rest.
+    private static boolean forwardIsolate;
     private static final HashMap<Integer, MessageObject> cache = new HashMap<>();
     private static MessageObject threadTop;
     private static Listener listener;
@@ -508,8 +511,14 @@ public class LockedTransferRunner {
 
     /** Builds a job from the selected messages and starts it. Called from the chat hook. */
     public static LockedTransferJob enqueue(int account, long sourceDialogId, long targetDialogId, int threadId, boolean hideCaption, boolean notify, String title, ArrayList<MessageObject> messages) {
+        return enqueue(account, sourceDialogId, targetDialogId, threadId, hideCaption, notify, title, messages, true);
+    }
+
+    /** v4.53: reupload=false enqueues a monitored NATIVE forward (unlocked source, keeps "Forwarded from"). */
+    public static LockedTransferJob enqueue(int account, long sourceDialogId, long targetDialogId, int threadId, boolean hideCaption, boolean notify, String title, ArrayList<MessageObject> messages, boolean reupload) {
         LockedTransferJob job = new LockedTransferJob();
         job.id = Long.toHexString(System.currentTimeMillis()) + Long.toHexString(Utilities.random.nextLong() & 0xffffff);
+        job.reupload = reupload;
         job.account = account;
         job.sourceDialogId = sourceDialogId;
         job.targetDialogId = targetDialogId;
@@ -600,6 +609,7 @@ public class LockedTransferRunner {
         cancelRequested = false;
         failStreak = 0;
         autoResumeRetries = 0;
+        forwardIsolate = false;
         job.lastError = null;
         threadTop = preloadedThreadTop;
         status = "Starting...";
@@ -689,6 +699,10 @@ public class LockedTransferRunner {
             int first = job.nextPendingIndex(0);
             if (first < 0) {
                 finish(null);
+                return;
+            }
+            if (!job.reupload) {
+                stepNativeForward(job);
                 return;
             }
             if (!cache.containsKey(job.ids.get(first))) {
@@ -847,6 +861,90 @@ public class LockedTransferRunner {
         } catch (Throwable e) {
             return -1;
         }
+    }
+
+    /**
+     * v4.53 monitored NATIVE forward (unlocked sources): sends TL_messages_forwardMessages
+     * per batch of <=10 ids and waits for the real server ack before the next batch. Keeps
+     * "Forwarded from" (no re-upload). FLOOD_WAIT comes back as an exact error here, so the
+     * shared autoResumeBatch waits the precise duration. A batch that fails on another error
+     * is retried one id at a time to isolate the bad message, which is then marked failed
+     * (skipped) while the rest continues. A lost ack (app kill) leaves items uncertain -
+     * never auto-resent, same no-duplicate rule as the locked path.
+     */
+    private static void stepNativeForward(LockedTransferJob job) {
+        final ArrayList<Integer> batch = new ArrayList<>();
+        final int limit = forwardIsolate ? 1 : 10;
+        for (int i = 0; i < job.states.length && batch.size() < limit; i++) {
+            if (job.states[i] == LockedTransferJob.PENDING) {
+                batch.add(job.ids.get(i));
+            }
+        }
+        if (batch.isEmpty()) {
+            finish(null);
+            return;
+        }
+        for (int id : batch) {
+            job.markInflight(id);
+        }
+        int done = job.count(LockedTransferJob.SENT);
+        status = "Sending " + (done + 1) + " of " + job.ids.size() + "...";
+        LockedTransferStore.changed();
+        changed();
+        TLRPC.TL_messages_forwardMessages req = new TLRPC.TL_messages_forwardMessages();
+        req.from_peer = MessagesController.getInstance(job.account).getInputPeer(job.sourceDialogId);
+        req.to_peer = MessagesController.getInstance(job.account).getInputPeer(job.targetDialogId);
+        req.id.addAll(batch);
+        for (int i = 0; i < batch.size(); i++) {
+            req.random_id.add(Utilities.random.nextLong());
+        }
+        req.silent = !job.notify || MessagesController.getNotificationsSettings(job.account).getBoolean("silent_" + job.targetDialogId, false);
+        req.drop_author = job.hideCaption;
+        if (job.threadId != 0) {
+            req.top_msg_id = job.threadId;
+            req.flags |= 512;
+        }
+        ConnectionsManager.getInstance(job.account).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+            if (current != job) {
+                return;
+            }
+            if (error == null) {
+                for (int id : batch) {
+                    job.markDone(id, true);
+                }
+                forwardIsolate = false;
+                failStreak = 0;
+                autoResumeRetries = 0;
+                LockedTransferStore.changed();
+                changed();
+                step();
+                return;
+            }
+            if (error.text != null && error.text.startsWith("FLOOD_WAIT_")) {
+                // rejected before sending - nothing was delivered, so the batch goes back to
+                // pending and the shared auto-resume waits the exact requested duration
+                job.requeueInflight();
+                autoResumeBatch(job, error.text);
+                return;
+            }
+            if (batch.size() > 1) {
+                job.requeueInflight();
+                forwardIsolate = true;
+                LockedTransferStore.changed();
+                step();
+                return;
+            }
+            // single id definitively rejected (deleted at source, expired media, restricted) -
+            // mark it failed (skipped) and continue; not transient, so no auto-resume spin
+            for (int id : batch) {
+                job.markDone(id, false);
+            }
+            forwardIsolate = false;
+            job.lastError = error.text;
+            LockedTransferStore.changed();
+            changed();
+            step();
+        }));
     }
 
     /**

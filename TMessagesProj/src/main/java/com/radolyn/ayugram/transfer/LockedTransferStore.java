@@ -84,6 +84,8 @@ public class LockedTransferStore {
                 j.targetHash = o.optLong("targetHash");
                 j.hideCaption = o.optBoolean("hideCaption");
                 j.notify = o.optBoolean("notify", true);
+                // v4.53: absent on pre-v4.53 jobs - those are all locked (re-upload) jobs.
+                j.reupload = o.optBoolean("reupload", true);
                 j.project = o.optBoolean("project");
                 j.title = o.optString("title", "");
                 j.createdAt = o.optLong("created");
@@ -128,6 +130,7 @@ public class LockedTransferStore {
                 o.put("targetHash", j.targetHash);
                 o.put("hideCaption", j.hideCaption);
                 o.put("notify", j.notify);
+                o.put("reupload", j.reupload);
                 o.put("project", j.project);
                 o.put("title", j.title);
                 o.put("created", j.createdAt);

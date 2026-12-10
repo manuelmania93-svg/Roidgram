@@ -22,6 +22,10 @@ public class LockedTransferJob {
     public long targetHash;
     public boolean hideCaption;
     public boolean notify;
+    /** v4.53: true = locked source, items are re-uploaded (AyuForward). false = monitored
+     * native forward (unlocked source, TL_messages_forwardMessages per batch): keeps
+     * "Forwarded from", no re-upload, real server ack per batch. */
+    public boolean reupload = true;
     /** v4.27: created through the transfer-project wizard; shown in the Projects section. */
     public boolean project;
     public String title = "";
@@ -136,6 +140,18 @@ public class LockedTransferJob {
         splitMsgId = 0;
         splitParts = 0;
         splitStates = "";
+    }
+
+    /** Definitive rejection before anything was sent (e.g. FLOOD_WAIT): in-flight items go back to pending. */
+    public int requeueInflight() {
+        int n = 0;
+        for (int i = 0; i < states.length; i++) {
+            if (states[i] == INFLIGHT) {
+                states[i] = PENDING;
+                n++;
+            }
+        }
+        return n;
     }
 
     /** Anything still in flight when a run stops or the app restarts becomes uncertain. */
