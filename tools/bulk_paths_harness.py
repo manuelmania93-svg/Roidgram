@@ -596,7 +596,7 @@ def test_v451_static():
     # pacing: constants, flood bump, and the delayed next-page call
     assert 'BULK_PAGE_DELAY_MIN_MS = 350' in sml and 'BULK_PAGE_DELAY_MAX_MS = 3000' in sml
     assert 'bulkPageDelayMs = Math.min(BULK_PAGE_DELAY_MAX_MS, bulkPageDelayMs + 750);' in sml
-    assert 'runOnUIThread(() -> bulkLoadPage(tab, lastId, total), pageDelay);' in sml
+    assert 'runOnUIThread(() -> bulkLoadPage(tab, nextOffsetId, total), pageDelay);' in sml
 
     # tail persisted before each chunk; natural end consumes it
     assert 'final long freshTail = persistForwardTail(srcDialog, peer, topMsgId, forwardFromMyName, bulkForwardDedupe != null, ids, from);' in smh

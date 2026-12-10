@@ -8092,8 +8092,9 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
             // v4.51: pause before the next page (see BULK_PAGE_DELAY_*), then relax the pause
             // a little while pages keep moving.
             final long pageDelay = bulkPageDelayMs;
+            final int nextOffsetId = lastId;
             bulkPageDelayMs = Math.max(BULK_PAGE_DELAY_MIN_MS, bulkPageDelayMs - 100);
-            AndroidUtilities.runOnUIThread(() -> bulkLoadPage(tab, lastId, total), pageDelay);
+            AndroidUtilities.runOnUIThread(() -> bulkLoadPage(tab, nextOffsetId, total), pageDelay);
         }));
     }
 
