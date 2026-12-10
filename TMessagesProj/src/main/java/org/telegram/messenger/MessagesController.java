@@ -9764,7 +9764,7 @@ public class MessagesController extends BaseController implements NotificationCe
                 if (taskId != 0) {
                     getMessagesStorage().removePendingTask(taskId);
                 }
-                sendDeleteChunks(dialogId, replayChannelId, replayForAll, new ArrayList<>(replayIds), 0, 0);
+                sendDeleteChunks(dialogId, replayChannelId, replayForAll, new ArrayList<>(replayIds), 0, 0, 0);
                 return;
             }
         }
@@ -9773,8 +9773,8 @@ public class MessagesController extends BaseController implements NotificationCe
         // no FLOOD_WAIT handling and no error surfaced - a failed or partial request left the
         // messages deleted locally but alive on the server. Chunk it instead (same 100-id size
         // the forward path uses). Small deletes keep the single-request path below, unchanged.
-        if (taskRequest == null && !scheduled && !quickReplies && !welcomeMessages && toSend != null && toSend.size() > 100) {
-            sendDeleteChunks(dialogId, channelId, forAll, toSend, 0, 0);
+        if (taskRequest == null && encryptedChat == null && !scheduled && !quickReplies && !welcomeMessages && toSend != null && toSend.size() > 100) {
+            sendDeleteChunks(dialogId, channelId, forAll, toSend, 0, 0, topicId);
             return;
         }
 
@@ -9972,16 +9972,17 @@ public class MessagesController extends BaseController implements NotificationCe
         }
     }
 
-    private void sendDeleteChunks(final long dialogId, final long channelId, final boolean forAll, final ArrayList<Integer> ids, final int from, final int deletedSoFar) {
-        sendDeleteChunks(dialogId, channelId, forAll, ids, from, deletedSoFar, 0);
+    private void sendDeleteChunks(final long dialogId, final long channelId, final boolean forAll, final ArrayList<Integer> ids, final int from, final int deletedSoFar, final int topicId) {
+        sendDeleteChunks(dialogId, channelId, forAll, ids, from, deletedSoFar, 0, topicId);
     }
 
-    private void sendDeleteChunks(final long dialogId, final long channelId, final boolean forAll, final ArrayList<Integer> ids, final int from, final int deletedSoFar, final long remainderTaskId) {
+    private void sendDeleteChunks(final long dialogId, final long channelId, final boolean forAll, final ArrayList<Integer> ids, final int from, final int deletedSoFar, final long remainderTaskId, final int topicId) {
         if (from >= ids.size()) {
             if (remainderTaskId != 0) {
                 getMessagesStorage().removePendingTask(remainderTaskId);
             }
             releaseBulkDeleteWakeLock();
+            refreshForumTopicCountAfterBulkDelete(channelId, topicId);
             if (ids.size() > 200) {
                 final int total = ids.size();
                 AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext,
@@ -10018,7 +10019,7 @@ public class MessagesController extends BaseController implements NotificationCe
                 final int waitSec = Math.max(1, Utilities.parseInt(error.text.substring("FLOOD_WAIT_".length())));
                 AndroidUtilities.runOnUIThread(() -> {
                     android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Telegram asks to wait " + waitSec + " s. Deleting continues automatically.", android.widget.Toast.LENGTH_LONG).show();
-                    AndroidUtilities.runOnUIThread(() -> sendDeleteChunks(dialogId, channelId, forAll, ids, from, deletedSoFar, restTask), (waitSec + 1) * 1000L);
+                    AndroidUtilities.runOnUIThread(() -> sendDeleteChunks(dialogId, channelId, forAll, ids, from, deletedSoFar, restTask, topicId), (waitSec + 1) * 1000L);
                 });
                 return;
             }
@@ -10029,16 +10030,38 @@ public class MessagesController extends BaseController implements NotificationCe
                 } else {
                     processNewDifferenceParams(-1, res.pts, -1, res.pts_count);
                 }
-                AndroidUtilities.runOnUIThread(() -> sendDeleteChunks(dialogId, channelId, forAll, ids, to, deletedSoFar + res.pts_count, restTask), BULK_DELETE_CHUNK_DELAY_MS);
+                AndroidUtilities.runOnUIThread(() -> sendDeleteChunks(dialogId, channelId, forAll, ids, to, deletedSoFar + res.pts_count, restTask, topicId), BULK_DELETE_CHUNK_DELAY_MS);
             } else {
                 // v4.48: KEEP the remainder task (restTask) so the next app start retries the rest.
                 releaseBulkDeleteWakeLock();
+                refreshForumTopicCountAfterBulkDelete(channelId, topicId);
                 final int done = deletedSoFar;
                 AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext,
                         "Deleted " + done + " of " + ids.size() + " - stopped (" + error.text + "). The rest is still on the server and continues on the next app start.",
                         android.widget.Toast.LENGTH_LONG).show());
             }
         });
+    }
+
+    // v4.49: the local topic header count (TL_forumTopic.totalMessagesCount) only decrements for
+    // messages the device had in storage, so a bulk delete of mostly-unloaded messages left a stale
+    // count (e.g. "657 messages" over an empty topic). Ask the server for the topic's real state
+    // when a bulk delete finishes or stops, so the header re-syncs.
+    private void refreshForumTopicCountAfterBulkDelete(final long channelId, final int topicId) {
+        if (topicId == 0 || channelId == 0) {
+            return;
+        }
+        final TLRPC.Chat chat = getChat(channelId);
+        if (chat == null || !chat.forum) {
+            return;
+        }
+        final ArrayList<TLRPC.TL_forumTopic> stubs = new ArrayList<>();
+        final TLRPC.TL_forumTopic t = new TLRPC.TL_forumTopic();
+        t.id = topicId;
+        t.from_id = ChatObject.isMonoForum(chat) ? getPeer(topicId) : getPeer(getUserConfig().getClientUserId());
+        t.notify_settings = new TLRPC.TL_peerNotifySettings();
+        stubs.add(t);
+        AndroidUtilities.runOnUIThread(() -> TopicsController.getInstance(currentAccount).reloadTopics(channelId, stubs, null));
     }
 
     public void revertWelcomeEphemeralMessage(MessageObject ephemeralMessage) {

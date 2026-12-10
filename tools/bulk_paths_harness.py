@@ -15,6 +15,7 @@ class Sim:
         self.forwarded_ids = []
         self.deleted_ids = []
         self.pending_tasks = 0
+        self.topic_refreshes = []  # v4.49: refreshForumTopicCountAfterBulkDelete calls
 
     def toast(self, s): self.toasts.append(s)
 
@@ -90,7 +91,7 @@ def run_forward(sim, ids, server, dedupe=None):
 # server.delete(chunk, idx) -> ('ok', pts_count) | ('flood', sec) | ('err', code)
 # v4.48: the WHOLE remaining tail is persisted as one remainder task before each chunk;
 # a kill (kill_at_call) loses only the in-memory chain; non-flood errors KEEP the remainder.
-def run_delete(sim, ids, server, kill_at_call=None):
+def run_delete(sim, ids, server, kill_at_call=None, topic_id=0):
     rec = {'chunks': 0, 'calls': 0, 'remainder': None}
     def walk(frm, deletedSoFar):
         rec['calls'] += 1
@@ -98,6 +99,8 @@ def run_delete(sim, ids, server, kill_at_call=None):
             rec['remainder'] = None
             sim.pending_tasks -= 1       # remainder task removed at the end
             sim.wakelock -= 1
+            if topic_id:                 # v4.49: re-sync the topic header count from the server
+                sim.topic_refreshes.append(topic_id)
             if len(ids) > 200:
                 total = len(ids)
                 sim.toast("Deleted %d messages." % total if deletedSoFar >= total
@@ -127,6 +130,8 @@ def run_delete(sim, ids, server, kill_at_call=None):
             return
         # non-flood error: remainder KEPT (v4.48), wake lock released, honest toast
         sim.wakelock -= 1
+        if topic_id:                     # v4.49: count refresh also on stop (server state is settled)
+            sim.topic_refreshes.append(topic_id)
         sim.toast("Deleted %d of %d - stopped (%s). The rest is still on the server and continues on the next app start." % (deletedSoFar, len(ids), r[1]))
     walk(0, 0)
     return rec
@@ -477,3 +482,63 @@ def test_v448_delete():
 
 
 test_v448_delete()
+
+
+# ---------------- v4.49 ----------------
+# (a) The old AlertsCreator deleteMessagesInBatches (>1000 ids, 1000-id requests, counted
+# requested-not-affected, no persistence) is GONE; every selection above 100 ids routes
+# through the v4.48 sendDeleteChunks machinery. Secret chats are excluded (random_ids path).
+# (b) After a bulk delete finishes or stops, the forum topic's header count is re-synced
+# from the server (reloadTopics on a stub topic), fixing stale counts like "657 messages"
+# over an emptied topic.
+def test_v449_delete():
+    # D49a completion in a topic refreshes the counter once
+    sim = Sim(); run_delete(sim, list(range(1, 351)), DelServer({}), topic_id=55)
+    assert sim.topic_refreshes == [55]
+
+    # D49b non-flood error also refreshes (deleted tail is settled server-side)
+    sim = Sim(); run_delete(sim, list(range(1, 351)), DelServer({1: ('err', 'MESSAGE_ID_INVALID')}), topic_id=55)
+    assert sim.topic_refreshes == [55]
+
+    # D49c no topic (saved messages / non-forum dialog) -> no refresh
+    sim = Sim(); run_delete(sim, list(range(1, 351)), DelServer({}))
+    assert sim.topic_refreshes == []
+
+    # D49d kill mid-run: no refresh (chain lost); the replayed remainder carries topic 0
+    sim = Sim(); rem = run_delete(sim, list(range(1, 351)), DelServer({}), kill_at_call=3, topic_id=55)['remainder']
+    assert sim.topic_refreshes == []
+    sim2 = Sim(); run_delete(sim2, rem, DelServer({}))
+    assert sim2.topic_refreshes == []
+
+    # D49e his case: an 1800-id selection is 18 chunks of 100 through one machinery, full count
+    sim = Sim(); run_delete(sim, list(range(1, 1801)), DelServer({}), topic_id=55)
+    assert len(sim.deleted_ids) == 1800 and sim.toasts[-1] == "Deleted 1800 messages."
+    assert sim.topic_refreshes == [55] and sim.wakelock == 0
+
+    print("v4.49 delete: 5/5")
+
+
+def test_v449_static():
+    mc = open('TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java', encoding='utf-8').read()
+    ac = open('TMessagesProj/src/main/java/org/telegram/ui/Components/AlertsCreator.java', encoding='utf-8').read()
+
+    # old path fully removed
+    for gone in ('deleteMessagesInBatches', 'BULK_DELETE_BATCH', 'bulkDeleteIds', 'bulkDeleteDialogs'):
+        assert gone not in ac, gone
+
+    # chunk routing excludes secret chats and passes the topic id
+    assert 'taskRequest == null && encryptedChat == null && !scheduled && !quickReplies && !welcomeMessages && toSend != null && toSend.size() > 100' in mc
+    assert 'sendDeleteChunks(dialogId, channelId, forAll, toSend, 0, 0, topicId);' in mc
+    assert 'sendDeleteChunks(dialogId, replayChannelId, replayForAll, new ArrayList<>(replayIds), 0, 0, 0);' in mc
+
+    # topic counter refresh wired into both settled exits and built as a stub reloadTopics
+    assert mc.count('refreshForumTopicCountAfterBulkDelete(channelId, topicId);') == 2
+    assert 'private void refreshForumTopicCountAfterBulkDelete(final long channelId, final int topicId)' in mc
+    assert 'TopicsController.getInstance(currentAccount).reloadTopics(channelId, stubs, null)' in mc
+    assert 't.id = topicId;' in mc
+
+    print("v4.49 static: 4/4")
+
+
+test_v449_delete()
+test_v449_static()
