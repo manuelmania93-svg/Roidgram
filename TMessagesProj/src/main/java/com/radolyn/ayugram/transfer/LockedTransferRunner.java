@@ -41,6 +41,7 @@ public class LockedTransferRunner {
 
     private static final long LOW_SPACE_MARGIN = 256L * 1024 * 1024;
     private static final int MAX_FAIL_STREAK = 5;
+    private static final int MAX_AUTO_RESUME = 8;
 
     private static LockedTransferJob current;
     private static AyuForward forward;
@@ -48,6 +49,7 @@ public class LockedTransferRunner {
     private static boolean cancelRequested;
     private static String status = "";
     private static int failStreak;
+    private static int autoResumeRetries;
     private static final HashMap<Integer, MessageObject> cache = new HashMap<>();
     private static MessageObject threadTop;
     private static Listener listener;
@@ -597,6 +599,7 @@ public class LockedTransferRunner {
         stopRequested = false;
         cancelRequested = false;
         failStreak = 0;
+        autoResumeRetries = 0;
         job.lastError = null;
         threadTop = preloadedThreadTop;
         status = "Starting...";
@@ -653,6 +656,7 @@ public class LockedTransferRunner {
                 }
                 if (sent) {
                     failStreak = 0;
+                    autoResumeRetries = 0;
                 } else if (result != com.radolyn.ayugram.utils.seq.AyuSequentialUtils.SEND_UNCERTAIN) {
                     failStreak++;
                 }
@@ -679,7 +683,7 @@ public class LockedTransferRunner {
                 return;
             }
             if (failStreak >= MAX_FAIL_STREAK) {
-                finish(MAX_FAIL_STREAK + " items in a row could not be sent. Paused; check the connection or the target chat.");
+                autoResumeBatch(job, MAX_FAIL_STREAK + " items in a row could not be sent");
                 return;
             }
             int first = job.nextPendingIndex(0);
@@ -794,8 +798,10 @@ public class LockedTransferRunner {
                     if (stopRequested && cancelRequested) {
                         LockedTransferStore.remove(job);
                         finish("Canceled. Parts already sent stay in the target chat.");
+                    } else if (stopRequested) {
+                        finish("Paused.");
                     } else {
-                        finish(stopRequested ? "Paused." : (reason != null && reason.length() > 0 ? reason : "Stopped."));
+                        autoResumeBatch(job, reason);
                     }
                     return;
                 }
@@ -841,6 +847,54 @@ public class LockedTransferRunner {
         } catch (Throwable e) {
             return -1;
         }
+    }
+
+    /**
+     * Rate limits (FLOOD_WAIT) and timeouts end a batch without the user asking.
+     * Wait and resume the job automatically instead of stopping it: a FLOOD_WAIT is
+     * honored for its requested duration, other failures back off (15 s up to 4 min).
+     * Items that failed during the interrupted batch become pending again; confirmed
+     * and uncertain items are untouched, and the job keeps its place. After
+     * MAX_AUTO_RESUME resumes without any progress the job pauses as before.
+     */
+    private static void autoResumeBatch(LockedTransferJob job, String reason) {
+        if (autoResumeRetries >= MAX_AUTO_RESUME) {
+            finish((reason != null && reason.length() > 0 ? reason + " - " : "") + "Auto-resumed " + MAX_AUTO_RESUME + " times without progress. Paused.");
+            return;
+        }
+        autoResumeRetries++;
+        int delaySec;
+        String why;
+        if (reason != null && reason.contains("FLOOD_WAIT_")) {
+            int idx = reason.indexOf("FLOOD_WAIT_") + "FLOOD_WAIT_".length();
+            StringBuilder digits = new StringBuilder();
+            while (idx < reason.length() && Character.isDigit(reason.charAt(idx))) {
+                digits.append(reason.charAt(idx));
+                idx++;
+            }
+            int n = digits.length() > 0 ? Utilities.parseInt(digits.toString()) : 0;
+            delaySec = Math.max(1, n) + 1;
+            why = "Telegram asked to wait " + delaySec + " s";
+        } else {
+            delaySec = Math.min(240, 15 << Math.min(autoResumeRetries - 1, 4));
+            why = "Connection problem or timeout";
+        }
+        job.settleInflight();
+        for (int i = 0; i < job.states.length; i++) {
+            if (job.states[i] == LockedTransferJob.FAILED) {
+                job.states[i] = LockedTransferJob.PENDING;
+            }
+        }
+        failStreak = 0;
+        job.lastError = null;
+        status = why + ". Auto-resume " + autoResumeRetries + " of " + MAX_AUTO_RESUME + " in " + delaySec + " s - the job keeps its place.";
+        LockedTransferStore.changed();
+        changed();
+        AndroidUtilities.runOnUIThread(() -> {
+            if (current == job) {
+                step();
+            }
+        }, delaySec * 1000L);
     }
 
     private static void finish(String error) {

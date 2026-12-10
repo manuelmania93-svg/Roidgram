@@ -647,3 +647,39 @@ def test_v452_static():
 
 
 test_v452_static()
+
+
+# ---------------- v4.52b (locked transfer auto-resume on rate limits/timeouts) ----------------
+# A batch ending without the user asking (FLOOD_WAIT, timeout, connection drop, or 5 items
+# failing in a row) no longer stops the job: the runner waits (honoring FLOOD_WAIT's
+# duration, else exponential backoff) and resumes with the failed items pending again.
+def test_v452b_static():
+    r = open('TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/LockedTransferRunner.java', encoding='utf-8').read()
+
+    # auto-resume mechanism
+    assert 'private static final int MAX_AUTO_RESUME = 8;' in r
+    assert 'private static int autoResumeRetries;' in r
+    assert 'autoResumeBatch(job,' in r
+
+    # batch failure routes to auto-resume unless the user stopped it
+    assert 'finish("Paused.");\n                    } else {\n                        autoResumeBatch(job, reason);' in r
+    assert 'autoResumeBatch(job, MAX_FAIL_STREAK + " items in a row could not be sent");' in r
+
+    # FLOOD_WAIT duration honored; other failures back off
+    assert 'reason.contains("FLOOD_WAIT_")' in r
+    assert 'Math.min(240, 15 << Math.min(autoResumeRetries - 1, 4));' in r
+
+    # failed items get another chance; uncertain items are never re-sent
+    assert "job.states[i] == LockedTransferJob.FAILED" in r
+    assert "job.states[i] = LockedTransferJob.PENDING" in r
+
+    # progress resets the counter; fresh start resets it
+    assert r.count('autoResumeRetries = 0;') == 2
+
+    # user stop during the wait still wins (delayed step() handles it)
+    assert 'if (current == job) {\n                step();' in r
+
+    print("v4.52b static: 2/2")
+
+
+test_v452b_static()
