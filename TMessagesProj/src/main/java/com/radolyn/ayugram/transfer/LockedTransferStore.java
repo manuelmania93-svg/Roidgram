@@ -94,6 +94,16 @@ public class LockedTransferStore {
                 JSONArray ids = o.getJSONArray("ids");
                 String st = o.getString("states");
                 // v4.55: per-item display labels; absent on pre-v4.55 jobs.
+                JSONObject rc = o.optJSONObject("receipts");
+                if (rc != null) {
+                    for (Iterator<String> it = rc.keys(); it.hasNext();) {
+                        String k = it.next();
+                        try {
+                            j.sentReceipts.put(Integer.parseInt(k), rc.optString(k, ""));
+                        } catch (NumberFormatException ignore) {
+                        }
+                    }
+                }
                 JSONObject lbs = o.optJSONObject("labels");
                 if (lbs != null) {
                     for (Iterator<String> it = lbs.keys(); it.hasNext();) {
@@ -148,6 +158,13 @@ public class LockedTransferStore {
                 o.put("created", j.createdAt);
                 if (j.lastError != null) {
                     o.put("error", j.lastError);
+                }
+                if (!j.sentReceipts.isEmpty()) {
+                    JSONObject rc = new JSONObject();
+                    for (java.util.Map.Entry<Integer, String> e : j.sentReceipts.entrySet()) {
+                        rc.put(String.valueOf(e.getKey()), e.getValue());
+                    }
+                    o.put("receipts", rc);
                 }
                 if (!j.labels.isEmpty()) {
                     JSONObject lbs = new JSONObject();

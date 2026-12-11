@@ -1133,14 +1133,22 @@ public class AyuForward {
                 )) == AyuSequentialUtils.SEND_CONFIRMED;
     }
 
+    /** v4.62: receipt of the last confirmed send on this forward run (serial loop = race-free). */
+    public volatile AyuSequentialUtils.SendReceipt lastReceipt;
+
     private int dispatchParamsSync(SendMessagesHelper.SendMessageParams params, String uploadTrackingPath, long targetDialogId, long payStars, boolean waitForMessage, boolean waitForUpload) {
         if (params == null) {
             return AyuSequentialUtils.SEND_FAILED;
         }
         applySendContext(params, payStars);
         String effectiveUploadPath = !TextUtils.isEmpty(uploadTrackingPath) ? uploadTrackingPath : params.path;
-        return AyuSequentialUtils.dispatchSendSync(currentAccount, targetDialogId, effectiveUploadPath, waitForMessage, waitForUpload && !TextUtils.isEmpty(effectiveUploadPath), () ->
-                SendMessagesHelper.getInstance(currentAccount).sendMessage(params));
+        AyuSequentialUtils.SendReceipt receipt = new AyuSequentialUtils.SendReceipt();
+        int res = AyuSequentialUtils.dispatchSendSync(currentAccount, targetDialogId, effectiveUploadPath, waitForMessage, waitForUpload && !TextUtils.isEmpty(effectiveUploadPath), () ->
+                SendMessagesHelper.getInstance(currentAccount).sendMessage(params), receipt);
+        if (res == AyuSequentialUtils.SEND_CONFIRMED) {
+            lastReceipt = receipt;
+        }
+        return res;
     }
 
     private String resolvePhotoUploadTrackingPath(TLRPC.TL_photo photo) {

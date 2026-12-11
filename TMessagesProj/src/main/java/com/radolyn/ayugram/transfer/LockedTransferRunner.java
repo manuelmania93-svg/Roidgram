@@ -795,6 +795,9 @@ public class LockedTransferRunner {
         forward.setItemListener(new AyuForward.ItemListener() {
             @Override
             public void onItemStart(MessageObject m) {
+                if (forward != null) {
+                    forward.lastReceipt = null;
+                }
                 activeItemId = m.getId();
                 String lbl = job.labels.get(m.getId());
                 activeItemLabel = lbl != null ? lbl : labelFor(m);
@@ -812,6 +815,9 @@ public class LockedTransferRunner {
             public void onItemDone(MessageObject m, int result) {
                 activeItemId = 0;
                 boolean sent = result == com.radolyn.ayugram.utils.seq.AyuSequentialUtils.SEND_CONFIRMED;
+                if (sent && forward != null && forward.lastReceipt != null) {
+                    job.noteSent(m.getId(), forward.lastReceipt.serverId, forward.lastReceipt.confirmedAt);
+                }
                 if (sent) {
                     // Delete-original only on a real server confirmation - never on a timeout.
                     maybeDeleteOriginal(job, m);
@@ -1082,6 +1088,20 @@ public class LockedTransferRunner {
                 return;
             }
             if (error == null) {
+                // v4.62: per-item receipts - the response maps each random_id to its server message id.
+                java.util.HashMap<Long, Integer> byRandom = new java.util.HashMap<>();
+                if (response instanceof TLRPC.Updates) {
+                    for (TLRPC.Update u : ((TLRPC.Updates) response).updates) {
+                        if (u instanceof TLRPC.TL_updateMessageID) {
+                            byRandom.put(((TLRPC.TL_updateMessageID) u).random_id, ((TLRPC.TL_updateMessageID) u).id);
+                        }
+                    }
+                }
+                long nowAck = System.currentTimeMillis();
+                for (int i = 0; i < batch.size(); i++) {
+                    Integer serverId = byRandom.get(req.random_id.get(i));
+                    job.noteSent(batch.get(i), serverId != null ? serverId : 0, nowAck);
+                }
                 for (int id : batch) {
                     job.markDone(id, true);
                 }

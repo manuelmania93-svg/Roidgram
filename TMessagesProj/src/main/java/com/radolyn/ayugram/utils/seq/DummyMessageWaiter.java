@@ -24,6 +24,9 @@ public class DummyMessageWaiter extends SyncWaiter {
     private volatile boolean queueWatcherStarted;
 
     public int sendingId;
+    /** v4.62 receipt: server-side message id (0 when the ack type carries none) + confirm time. */
+    public volatile int confirmedServerId;
+    public volatile long confirmedAt;
 
     public DummyMessageWaiter(int currentAccount) {
         super(currentAccount);
@@ -112,6 +115,9 @@ public class DummyMessageWaiter extends SyncWaiter {
                         // e.g. the user typing in the target chat while a big upload sits
                         // queued (live report: 'Sent 10', ~2 arrived).
                         if (!currentIds.contains(sendingId)) {
+                            if (confirmedAt == 0) {
+                                confirmedAt = System.currentTimeMillis();
+                            }
                             unsubscribe();
                             return;
                         }
@@ -133,6 +139,9 @@ public class DummyMessageWaiter extends SyncWaiter {
                         // than the 25 ms poll (reference send). A size drop with NO ack seen
                         // means someone else's message left the queue - not ours.
                         if (observedNewPending && !alreadySent.isEmpty() && currentIds.size() <= baselinePendingCount) {
+                            if (confirmedAt == 0) {
+                                confirmedAt = System.currentTimeMillis();
+                            }
                             unsubscribe();
                             return;
                         }
@@ -167,6 +176,12 @@ public class DummyMessageWaiter extends SyncWaiter {
                 return;
             }
             if (messageId == sendingId) {
+                // messageReceivedByServer carries the new server id as args[1]; messageReceivedByAck
+                // and messageSendError carry only the local id.
+                if (id == NotificationCenter.messageReceivedByServer && args.length > 1 && args[1] instanceof Integer) {
+                    confirmedServerId = (Integer) args[1];
+                }
+                confirmedAt = System.currentTimeMillis();
                 unsubscribe();
             }
             return;

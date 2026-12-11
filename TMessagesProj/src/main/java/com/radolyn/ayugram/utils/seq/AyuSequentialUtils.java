@@ -82,7 +82,18 @@ public abstract class AyuSequentialUtils {
      * upload may still complete in the background, so the caller must not claim success
      * (and must not delete the source) in that state.
      */
+    /** v4.62: per-send delivery receipt - what we confirmed, when, and its server id. */
+    public static final class SendReceipt {
+        public int localId;
+        public int serverId;
+        public long confirmedAt;
+    }
+
     public static int dispatchSendSync(int currentAccount, long targetDialogId, String uploadPath, boolean waitForMessage, boolean waitForUpload, DispatchAction action) {
+        return dispatchSendSync(currentAccount, targetDialogId, uploadPath, waitForMessage, waitForUpload, action, null);
+    }
+
+    public static int dispatchSendSync(int currentAccount, long targetDialogId, String uploadPath, boolean waitForMessage, boolean waitForUpload, DispatchAction action, SendReceipt receipt) {
         DummyMessageWaiter messageWaiter = waitForMessage ? new DummyMessageWaiter(currentAccount) : null;
         DummyFileUploadWaiter uploadWaiter = waitForUpload && !TextUtils.isEmpty(uploadPath) ? new DummyFileUploadWaiter(currentAccount, uploadPath) : null;
         long dialogId = 0L;
@@ -117,6 +128,11 @@ public abstract class AyuSequentialUtils {
             if (messageWaiter.hasFailed()) {
                 result = messageWaiter.isTimedOut() ? SEND_UNCERTAIN : SEND_FAILED;
             }
+        }
+        if (result == SEND_CONFIRMED && receipt != null && messageWaiter != null) {
+            receipt.localId = messageWaiter.sendingId;
+            receipt.serverId = messageWaiter.confirmedServerId;
+            receipt.confirmedAt = messageWaiter.confirmedAt;
         }
 
         return result;

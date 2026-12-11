@@ -870,5 +870,17 @@ def test_v456_static():
 
     print("v4.61 static: 4/4")
 
+    # v4.62: per-item message-id receipts (waiter -> runner -> store -> UI).
+    waiter2 = open("TMessagesProj/src/main/java/com/radolyn/ayugram/utils/seq/DummyMessageWaiter.java", encoding="utf-8").read()
+    job2 = open("TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/LockedTransferJob.java", encoding="utf-8").read()
+    store2 = open("TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/LockedTransferStore.java", encoding="utf-8").read()
+    act2 = open("TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/LockedTransfersActivity.java", encoding="utf-8").read()
+    assert "confirmedServerId" in waiter2 and "confirmedAt" in waiter2
+    assert "noteSent" in job2 and "sentReceipts" in job2
+    assert '"receipts"' in store2
+    assert "Verified delivered: " in act2
+
+    print("v4.62 static: 4/4")
+
 
 test_v456_static()

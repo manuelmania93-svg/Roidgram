@@ -654,6 +654,19 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
         } else if (j.lastError != null) {
             c.addView(text(j.lastError, false, true));
         }
+        // v4.62: per-item delivery verification - each confirmed file with its target-chat
+        // message id and ack time. The count must match real arrivals; this is the proof.
+        if (!j.sentReceipts.isEmpty()) {
+            c.addView(text("Verified delivered: " + j.sentReceipts.size(), true, false));
+            int shown = 0;
+            for (java.util.Map.Entry<Integer, String> e : j.sentReceipts.entrySet()) {
+                if (++shown <= Math.max(0, j.sentReceipts.size() - 5)) {
+                    continue; // show the last 5
+                }
+                String lbl = j.labels.get(e.getKey());
+                c.addView(text("  " + (lbl != null ? lbl : "#" + e.getKey()) + "  →  " + e.getValue(), false, false));
+            }
+        }
         int u = j.count(LockedTransferJob.UNCERTAIN);
         if (u > 0) {
             c.addView(text("Uncertain items were being uploaded when the transfer stopped. They may or may not have arrived, so they are held and never resent automatically.", false, true));

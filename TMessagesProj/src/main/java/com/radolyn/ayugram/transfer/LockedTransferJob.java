@@ -89,6 +89,15 @@ public class LockedTransferJob {
         }
     }
 
+    /** v4.62: per-item delivery receipt - target-chat message id + confirm time, persisted. */
+    public final java.util.LinkedHashMap<Integer, String> sentReceipts = new java.util.LinkedHashMap<>();
+
+    public void noteSent(int messageId, int serverMsgId, long confirmedAt) {
+        String ts = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+                .format(new java.util.Date(confirmedAt > 0 ? confirmedAt : System.currentTimeMillis()));
+        sentReceipts.put(messageId, (serverMsgId > 0 ? "#" + serverMsgId : "acked") + " " + ts);
+    }
+
     public void markDone(int messageId, boolean sent) {
         int i = indexOf(messageId);
         if (i >= 0 && states[i] == INFLIGHT) {
