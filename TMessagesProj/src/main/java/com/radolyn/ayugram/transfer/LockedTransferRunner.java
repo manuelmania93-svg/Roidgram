@@ -1092,8 +1092,8 @@ public class LockedTransferRunner {
                 java.util.HashMap<Long, Integer> byRandom = new java.util.HashMap<>();
                 if (response instanceof TLRPC.Updates) {
                     for (TLRPC.Update u : ((TLRPC.Updates) response).updates) {
-                        if (u instanceof TLRPC.TL_updateMessageID) {
-                            byRandom.put(((TLRPC.TL_updateMessageID) u).random_id, ((TLRPC.TL_updateMessageID) u).id);
+                        if (u instanceof TLRPC.TL_update.TL_updateMessageID) {
+                            byRandom.put(((TLRPC.TL_update.TL_updateMessageID) u).random_id, ((TLRPC.TL_update.TL_updateMessageID) u).id);
                         }
                     }
                 }
