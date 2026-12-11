@@ -1231,6 +1231,27 @@ public class LockedTransferRunner {
         }
     }
 
+    private static boolean autoResumed;
+
+    /**
+     * v4.61: app-start hook - resume a job that was running when the process died.
+     * Pending + no error + logged-in account means it was interrupted; a user-paused
+     * job carries lastError and is left for the one-tap Resume button. Retries on
+     * later calls until something actually starts (account may not be ready yet).
+     */
+    public static void resumeInterrupted() {
+        if (autoResumed || isRunning()) {
+            return;
+        }
+        for (LockedTransferJob next : LockedTransferStore.all()) {
+            if (next.hasPending() && next.lastError == null && UserConfig.getInstance(next.account).isClientActivated()) {
+                autoResumed = true;
+                start(next, null);
+                break;
+            }
+        }
+    }
+
     /** Called by the service when the system stops it (for example the dataSync time limit). */
     public static void onServiceTimeout() {
         AndroidUtilities.runOnUIThread(() -> {

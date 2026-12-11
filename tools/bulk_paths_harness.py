@@ -858,5 +858,17 @@ def test_v456_static():
 
     print("v4.60 static: 4/4")
 
+    # v4.59+v4.61: background hardening + resume memory.
+    runner2 = open("TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/LockedTransferRunner.java", encoding="utf-8").read()
+    svc = open("TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/LockedTransferService.java", encoding="utf-8").read()
+    launch = open("TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java", encoding="utf-8").read()
+    manifest = open("TMessagesProj/src/main/AndroidManifest.xml", encoding="utf-8").read()
+    assert "acquireWakeLock();" in runner2 and "releaseWakeLock();" in runner2
+    assert "return START_STICKY;" in svc
+    assert "LockedTransferRunner.resumeInterrupted();" in launch
+    assert "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" in manifest
+
+    print("v4.61 static: 4/4")
+
 
 test_v456_static()

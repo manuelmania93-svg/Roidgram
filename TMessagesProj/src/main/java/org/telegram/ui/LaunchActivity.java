@@ -7937,6 +7937,12 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             MonetHelper.refreshMonetThemeIfChanged();
         }
         checkWasMutedByAdmin(true);
+        // v4.61: resume a locked transfer that was interrupted by a process kill.
+        try {
+            com.radolyn.ayugram.transfer.LockedTransferRunner.resumeInterrupted();
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
         //FileLog.d("UI resume time = " + (SystemClock.elapsedRealtime() - ApplicationLoader.startTime));
         NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.startAllHeavyOperations, 4096);
         MediaController.getInstance().setFeedbackView(feedbackView = actionBarLayout.getView(), true);
