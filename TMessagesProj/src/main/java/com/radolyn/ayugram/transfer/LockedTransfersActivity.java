@@ -160,10 +160,10 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
                 try {
                     android.content.Intent i = new android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                             android.net.Uri.parse("package:" + ctx.getPackageName()));
-                    startActivity(i);
+                    getParentActivity().startActivity(i);
                 } catch (Throwable e) {
                     try {
-                        startActivity(new android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                        getParentActivity().startActivity(new android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
                     } catch (Throwable e2) {
                         org.telegram.messenger.FileLog.e(e2);
                     }
