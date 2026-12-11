@@ -849,5 +849,14 @@ def test_v456_static():
 
     print("v4.58 static: 3/3")
 
+    # v4.60: ETA honesty rules (warm-up, stall label, burst clamp, quantization).
+    eta = open("TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/TransferEta.java", encoding="utf-8").read()
+    assert "WARMUP_MS = 8000L" in eta
+    assert '"  ·  stalled"' in eta
+    assert "instantRate > 3.0 * s.rate" in eta
+    assert "((secs + 4) / 5) * 5" in eta
+
+    print("v4.60 static: 4/4")
+
 
 test_v456_static()
