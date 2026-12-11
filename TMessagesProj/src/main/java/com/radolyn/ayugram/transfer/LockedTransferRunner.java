@@ -185,6 +185,41 @@ public class LockedTransferRunner {
         }
         int id = activeItemId;
         if (id == 0) {
+            // v4.56: batch download phase. The engine downloads the batch's source files
+            // BEFORE the per-item loop starts, so no onItemStart has fired and without
+            // this branch the card shows nothing for most of the wall time. Show the
+            // first pending item's live download instead.
+            if (!current.reupload) {
+                return;
+            }
+            int firstPending = current.nextPendingIndex(0);
+            if (firstPending < 0) {
+                return;
+            }
+            MessageObject pm = cache.get(current.ids.get(firstPending));
+            if (pm == null || pm.getDocument() == null) {
+                return;
+            }
+            String dlKey = FileLoader.getAttachFileName(pm.getDocument());
+            Float dlProg = ImageLoader.getInstance().getFileProgress(dlKey);
+            boolean dlLoading = FileLoader.getInstance(current.account).isLoadingFile(dlKey);
+            if ((dlProg == null || dlProg >= 1f) && !dlLoading) {
+                return;
+            }
+            String wasLabel2 = activeItemLabel;
+            boolean wasDl2 = activeItemDownloading;
+            int wasPct2 = activeItemPct;
+            String wasPhase2 = progressPhase;
+            String lbl = current.labels.get(pm.getId());
+            activeItemLabel = lbl != null ? lbl : labelFor(pm);
+            activeItemDownloading = true;
+            activeItemPct = (dlProg != null && dlProg < 1f) ? Math.min(99, (int) (dlProg * 100)) : -1;
+            progressPct = activeItemPct;
+            progressPhase = "Downloading from source";
+            if (!java.util.Objects.equals(wasLabel2, activeItemLabel) || wasDl2 != activeItemDownloading
+                    || wasPct2 != activeItemPct || !java.util.Objects.equals(wasPhase2, progressPhase)) {
+                changed();
+            }
             return;
         }
         MessageObject m = cache.get(id);

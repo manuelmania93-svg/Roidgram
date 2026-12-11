@@ -812,3 +812,34 @@ def test_v455_static():
 
 
 test_v455_static()
+
+
+# ---------------- v4.56 (real acks for every item + download-phase display) ----------------
+# Album members no longer skip the delivery wait: every item counts as sent only after
+# its real server ack (albums send serially; groupToken still groups them visually).
+# The job card also stays alive during the batch download phase (before the first
+# onItemStart): the ticker shows the first pending item's live download.
+def test_v456_static():
+    ayu = open('TMessagesProj/src/main/java/com/radolyn/ayugram/AyuForward.java', encoding='utf-8').read()
+    runner = open('TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/LockedTransferRunner.java', encoding='utf-8').read()
+
+    # no item may skip the ack wait anymore
+    assert 'boolean waitForMessage = groupState.groupToken == null || groupState.finalItem;' not in ayu
+    assert 'boolean waitForUpload = groupState.groupToken == null;' not in ayu
+    assert 'boolean waitForMessage = true;' in ayu
+    assert 'boolean waitForUpload = true;' in ayu
+
+    # unsupported media must not count as sent
+    assert '"Unsupported media type - nothing was sent."' in ayu
+    assert 'lastItemResult = AyuSequentialUtils.SEND_FAILED;\n        return false;\n    }' in ayu
+
+    # download-phase display branch in the ticker
+    assert 'v4.56: batch download phase' in runner
+    assert 'int firstPending = current.nextPendingIndex(0);' in runner
+    assert 'FileLoader.getInstance(current.account).isLoadingFile(dlKey)' in runner
+    assert 'activeItemLabel = lbl != null ? lbl : labelFor(pm);' in runner
+
+    print("v4.56 static: 4/4")
+
+
+test_v456_static()

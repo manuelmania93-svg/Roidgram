@@ -485,8 +485,12 @@ public class AyuForward {
             return sendTextSync(messageObject, sourceText, targetDialogId, notify, scheduleDate, payStars);
         }
 
-        boolean waitForMessage = groupState.groupToken == null || groupState.finalItem;
-        boolean waitForUpload = groupState.groupToken == null;
+        // v4.56: EVERY item waits for its real server ack before it may count as sent.
+        // Album members used to skip both waits, so they were counted as sent the moment
+        // the request was dispatched - silent losses nobody could see (live: 11 "sent",
+        // 1 arrived). Albums now send serially; the groupToken still groups them visually.
+        boolean waitForMessage = true;
+        boolean waitForUpload = true;
         Long groupToken = groupState.groupToken;
         File file = resolveExistingFile(messageObject);
 
@@ -853,8 +857,11 @@ public class AyuForward {
             return photoRes == AyuSequentialUtils.SEND_CONFIRMED;
         }
 
-        lastItemResult = AyuSequentialUtils.SEND_CONFIRMED;
-        return true;
+        // v4.56: reachable when the media is neither document nor photo - nothing was
+        // sent, so it must NOT count as sent.
+        setFailureReason("Unsupported media type - nothing was sent.");
+        lastItemResult = AyuSequentialUtils.SEND_FAILED;
+        return false;
     }
 
     private boolean fallbackToText(MessageObject messageObject, String text, long targetDialogId, boolean notify, int scheduleDate, long payStars) {
