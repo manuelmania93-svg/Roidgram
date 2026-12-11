@@ -105,24 +105,37 @@ public class DummyMessageWaiter extends SyncWaiter {
             while (!isReleased() && System.currentTimeMillis() - start < WATCHER_TIMEOUT_MS) {
                 try {
                     ArrayList<Integer> currentIds = sendMessagesHelper.getSendingMessageIds(dialogId);
-                    for (int i = 0; i < currentIds.size(); i++) {
-                        Integer id = currentIds.get(i);
-                        if (id != null && !baselineIds.contains(id)) {
-                            observedNewPending = true;
-                            if (sendingId == 0) {
-                                setSendingId(id);
-                            }
-                            break;
+                    if (sendingId != 0) {
+                        // v4.58: a BOUND item completes only when ITS OWN id leaves the queue.
+                        // The old size heuristic (queue back to baseline) falsely confirmed the
+                        // item whenever ANY other message in the same chat was acked first -
+                        // e.g. the user typing in the target chat while a big upload sits
+                        // queued (live report: 'Sent 10', ~2 arrived).
+                        if (!currentIds.contains(sendingId)) {
+                            unsubscribe();
+                            return;
                         }
-                    }
+                    } else {
+                        for (int i = 0; i < currentIds.size(); i++) {
+                            Integer id = currentIds.get(i);
+                            if (id != null && !baselineIds.contains(id)) {
+                                observedNewPending = true;
+                                setSendingId(id);
+                                break;
+                            }
+                        }
 
-                    if (!observedNewPending && !alreadySent.isEmpty()) {
-                        observedNewPending = true;
-                    }
+                        if (!observedNewPending && !alreadySent.isEmpty()) {
+                            observedNewPending = true;
+                        }
 
-                    if (observedNewPending && currentIds.size() <= baselinePendingCount) {
-                        unsubscribe();
-                        return;
+                        // Never-bound fallback only: the message appeared and was acked faster
+                        // than the 25 ms poll (reference send). A size drop with NO ack seen
+                        // means someone else's message left the queue - not ours.
+                        if (observedNewPending && !alreadySent.isEmpty() && currentIds.size() <= baselinePendingCount) {
+                            unsubscribe();
+                            return;
+                        }
                     }
 
                     Thread.sleep(POLL_INTERVAL_MS);

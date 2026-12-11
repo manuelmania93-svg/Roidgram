@@ -841,5 +841,13 @@ def test_v456_static():
 
     print("v4.56 static: 4/4")
 
+    # v4.58: a bound waiter completes only when ITS sending id leaves the queue (no size heuristic).
+    waiter = open("TMessagesProj/src/main/java/com/radolyn/ayugram/utils/seq/DummyMessageWaiter.java", encoding="utf-8").read()
+    assert "v4.58: a BOUND item completes only when ITS OWN id leaves the queue." in waiter
+    assert "if (!currentIds.contains(sendingId)) {" in waiter
+    assert "Never-bound fallback only" in waiter
+
+    print("v4.58 static: 3/3")
+
 
 test_v456_static()
