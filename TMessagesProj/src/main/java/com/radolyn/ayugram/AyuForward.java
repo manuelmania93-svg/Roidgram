@@ -406,7 +406,7 @@ public class AyuForward {
             }
             if (!pendingDownloads.isEmpty()) {
                 updateLoadingState(LocaleController.getString(R.string.ForceForwardStatusWaitingDownloads));
-                AyuSequentialUtils.loadDocumentsSync(currentAccount, pendingDownloads);
+                AyuSequentialUtils.loadDocumentsSync(currentAccount, pendingDownloads, () -> stopRequested || disposed);
                 if (!ensureTaskCanProceed(taskId, onComplete)) {
                     return;
                 }

@@ -882,5 +882,14 @@ def test_v456_static():
 
     print("v4.62 static: 4/4")
 
+    # v4.63: pause aborts the batch download wait.
+    seq = open("TMessagesProj/src/main/java/com/radolyn/ayugram/utils/seq/AyuSequentialUtils.java", encoding="utf-8").read()
+    ayu2 = open("TMessagesProj/src/main/java/com/radolyn/ayugram/AyuForward.java", encoding="utf-8").read()
+    assert "java.util.function.BooleanSupplier abort" in seq
+    assert "waiter.cancelPendingDownloads();" in seq
+    assert "() -> stopRequested || disposed" in ayu2
+
+    print("v4.63 static: 3/3")
+
 
 test_v456_static()

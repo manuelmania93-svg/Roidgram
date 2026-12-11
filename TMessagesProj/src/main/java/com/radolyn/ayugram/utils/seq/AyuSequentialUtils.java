@@ -28,6 +28,15 @@ public abstract class AyuSequentialUtils {
     }
 
     public static boolean loadDocumentsSync(int currentAccount, ArrayList<MessageObject> messages) {
+        return loadDocumentsSync(currentAccount, messages, null);
+    }
+
+    /**
+     * v4.63: abort-aware overload. When abort flips true (Pause/Cancel/stop), pending
+     * downloads are cancelled and the wait ends immediately - Pause must not sit on
+     * "Pausing after the current item..." while a stalled download trickles forever.
+     */
+    public static boolean loadDocumentsSync(int currentAccount, ArrayList<MessageObject> messages, java.util.function.BooleanSupplier abort) {
         if (messages == null || messages.isEmpty()) {
             return true;
         }
@@ -65,6 +74,23 @@ public abstract class AyuSequentialUtils {
         }
 
         waiter.subscribe();
+        if (abort != null) {
+            Thread watchdog = new Thread(() -> {
+                while (!waiter.isReleased()) {
+                    try {
+                        Thread.sleep(500);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    if (abort.getAsBoolean()) {
+                        waiter.cancelPendingDownloads();
+                        return;
+                    }
+                }
+            }, "AyuDlAbort");
+            watchdog.setDaemon(true);
+            watchdog.start();
+        }
         for (int i = 0; i < loadActions.size(); i++) {
             AndroidUtilities.runOnUIThread(loadActions.get(i));
         }
