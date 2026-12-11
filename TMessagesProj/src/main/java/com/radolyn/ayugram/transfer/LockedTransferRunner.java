@@ -756,6 +756,9 @@ public class LockedTransferRunner {
         }
         current = job;
         stopRequested = false;
+        // v4.59: hold a partial wake lock for the whole job so the download->upload chain
+        // keeps running with the screen off (his ROM is aggressive about background work).
+        acquireWakeLock();
         cancelRequested = false;
         failStreak = 0;
         autoResumeRetries = 0;
@@ -1167,7 +1170,33 @@ public class LockedTransferRunner {
         }, delaySec * 1000L);
     }
 
+    private static android.os.PowerManager.WakeLock wakeLock;
+
+    @android.annotation.SuppressLint("WakelockTimeout")
+    private static void acquireWakeLock() {
+        try {
+            releaseWakeLock();
+            android.os.PowerManager pm = (android.os.PowerManager) ApplicationLoader.applicationContext.getSystemService(Context.POWER_SERVICE);
+            wakeLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "roidgram:locked-transfer");
+            wakeLock.acquire();
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static void releaseWakeLock() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+            }
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+        wakeLock = null;
+    }
+
     private static void finish(String error) {
+        releaseWakeLock();
         LockedTransferJob job = current;
         if (job != null) {
             job.settleInflight();

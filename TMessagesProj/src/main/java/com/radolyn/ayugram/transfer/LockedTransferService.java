@@ -63,9 +63,22 @@ public class LockedTransferService extends Service {
             FileLog.e(e);
         }
         if (!LockedTransferRunner.isRunning()) {
-            stopSelf();
+            // v4.59: the system restarted the service after a process kill (null intent) -
+            // pick up a job that was running (pending, no error, logged-in account) instead
+            // of dying with the app. User-paused jobs carry lastError and are left alone.
+            boolean resumedAny = false;
+            for (LockedTransferJob next : LockedTransferStore.all()) {
+                if (next.hasPending() && next.lastError == null && org.telegram.messenger.UserConfig.getInstance(next.account).isClientActivated()) {
+                    LockedTransferRunner.start(next, null);
+                    resumedAny = true;
+                    break;
+                }
+            }
+            if (!resumedAny) {
+                stopSelf();
+            }
         }
-        return START_NOT_STICKY;
+        return START_STICKY;
     }
 
     public static void update() {

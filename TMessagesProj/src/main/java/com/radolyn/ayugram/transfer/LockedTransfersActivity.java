@@ -149,6 +149,30 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
         final long cutEndUs = lp.getLong("cut_end_us", -1);
         final boolean cutExact = lp.getBoolean("cut_exact", false);
 
+        // v4.59: background reliability depends on the battery-optimization exemption -
+        // without it Android (and this ROM especially) can kill the process mid-transfer.
+        android.os.PowerManager pm = (android.os.PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+        if (pm != null && !pm.isIgnoringBatteryOptimizations(ctx.getPackageName())) {
+            LinearLayout warn = whiteBox();
+            LinearLayout wp = padded();
+            wp.addView(text("Background transfers can be stopped by the system. Tap to exempt this app from battery optimization so locked transfers keep running.", false, true));
+            wp.addView(button("Allow background running", v -> {
+                try {
+                    android.content.Intent i = new android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            android.net.Uri.parse("package:" + ctx.getPackageName()));
+                    startActivity(i);
+                } catch (Throwable e) {
+                    try {
+                        startActivity(new android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                    } catch (Throwable e2) {
+                        org.telegram.messenger.FileLog.e(e2);
+                    }
+                }
+            }));
+            warn.addView(wp);
+            list.addView(warn);
+        }
+
         // ---- Options ----
         list.addView(section("Options"));
         LinearLayout opts = whiteBox();
@@ -282,7 +306,14 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
      */
     private void addDownloadsSection() {
         final int account = UserConfig.selectedAccount;
-        ArrayList<MessageObject> current = new ArrayList<>(DownloadController.getInstance(account).downloadingFiles);
+        ArrayList<MessageObject> current = new ArrayList<>();
+        for (MessageObject m : DownloadController.getInstance(account).downloadingFiles) {
+            // v4.59: only show downloads that are actually loading right now - entries left
+            // over from a killed process (stale "Downloading now" rows) are filtered out.
+            if (org.telegram.messenger.FileLoader.getInstance(account).isLoadingFile(m.getFileName())) {
+                current.add(m);
+            }
+        }
         ArrayList<MessageObject> recent = new ArrayList<>(DownloadController.getInstance(account).recentDownloadingFiles);
         list.addView(section("Downloads"));
         LinearLayout box = whiteBox();
