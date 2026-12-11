@@ -154,7 +154,7 @@ public class LockedTransferRunner {
             if (m.isDocument()) {
                 return "Document";
             }
-            CharSequence t = m.getMessageText();
+            CharSequence t = m.messageText;
             String s = t != null ? t.toString().replace('\n', ' ').trim() : "";
             return s.isEmpty() ? "Message #" + m.getId() : trimLabel(s);
         } catch (Throwable e) {
