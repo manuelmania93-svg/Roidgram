@@ -299,7 +299,9 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
                 long size = m.getSize();
                 Float prog = ImageLoader.getInstance().getFileProgress(m.getFileName());
                 String line = name + "  (" + (size >> 20) + " MB)";
-                p.addView(text(prog != null ? line + "  -  " + Math.min(100, (int) (prog * 100)) + "%" : line, false, false));
+                p.addView(text(prog != null
+                        ? line + "  -  " + Math.min(100, (int) (prog * 100)) + "%" + TransferEta.eta("dl:" + m.getFileName(), prog)
+                        : line, false, false));
                 if (prog != null) {
                     android.widget.ProgressBar pb = new android.widget.ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal);
                     pb.setMax(100);
@@ -603,7 +605,8 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
             int pct = LockedTransferRunner.getProgressPct();
             String phase = LockedTransferRunner.getProgressPhase();
             if (phase != null && !phase.isEmpty()) {
-                c.addView(text(phase + (pct >= 0 ? "  " + pct + "%" : ""), false, false));
+                String eta = pct >= 0 ? TransferEta.eta("job:" + j.id + ":" + phase, pct / 100f) : "";
+                c.addView(text(phase + (pct >= 0 ? "  " + pct + "%" : "") + eta, false, false));
                 android.widget.ProgressBar pb = new android.widget.ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal);
                 if (pct >= 0) {
                     pb.setMax(100);
