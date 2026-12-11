@@ -11,6 +11,7 @@ import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
+import org.telegram.messenger.ImageLoader;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.UserConfig;
@@ -107,6 +108,119 @@ public class LockedTransferRunner {
     private static volatile String uploadLabel = "";
     /** Item the running forward is working on; used to persist per-part send states. */
     private static volatile int activeItemId;
+    // v4.55: what the job card shows for the item in flight right now
+    private static volatile String activeItemLabel = "";
+    private static volatile int activeItemPct = -1;
+    private static volatile boolean activeItemDownloading;
+
+    public static String getActiveItemLabel() {
+        return activeItemLabel;
+    }
+
+    public static int getActiveItemPct() {
+        return activeItemPct;
+    }
+
+    public static boolean isActiveItemDownloading() {
+        return activeItemDownloading;
+    }
+
+    /** Short human label for a queued item: real file name when there is one, else a media description. */
+    static String labelFor(MessageObject m) {
+        try {
+            String name = m.getFileName();
+            if (name != null && !name.isEmpty() && !"file".equals(name)) {
+                return trimLabel(name);
+            }
+            if (m.isVideo() || m.isRoundVideo()) {
+                int d = (int) Math.round(m.getDuration());
+                return "Video " + (d / 60) + ":" + String.format("%02d", d % 60);
+            }
+            if (m.isPhoto()) {
+                return "Photo";
+            }
+            if (m.isGif()) {
+                return "GIF";
+            }
+            if (m.isVoice()) {
+                return "Voice message";
+            }
+            if (m.isMusic()) {
+                return "Audio";
+            }
+            if (m.isSticker()) {
+                return "Sticker";
+            }
+            if (m.isDocument()) {
+                return "Document";
+            }
+            CharSequence t = m.getMessageText();
+            String s = t != null ? t.toString().replace('\n', ' ').trim() : "";
+            return s.isEmpty() ? "Message #" + m.getId() : trimLabel(s);
+        } catch (Throwable e) {
+            return "Message #" + m.getId();
+        }
+    }
+
+    private static String trimLabel(String s) {
+        return s.length() > 60 ? s.substring(0, 57) + "..." : s;
+    }
+
+    // v4.55: while a run is active, polls the current item's source-download progress
+    // (ImageLoader's live download progress) so the card can show "Downloading from source".
+    private static final Runnable itemTicker = new Runnable() {
+        @Override
+        public void run() {
+            if (current == null) {
+                return;
+            }
+            updateActiveItemProgress();
+            AndroidUtilities.runOnUIThread(this, 800);
+        }
+    };
+
+    private static void updateActiveItemProgress() {
+        if (current == null || compressing) {
+            return;
+        }
+        int id = activeItemId;
+        if (id == 0) {
+            return;
+        }
+        MessageObject m = cache.get(id);
+        if (m == null || m.getDocument() == null) {
+            return;
+        }
+        boolean wasDl = activeItemDownloading;
+        int wasPct = activeItemPct;
+        String wasPhase = progressPhase;
+        if (progressPhase != null && progressPhase.startsWith("Uploading")) {
+            activeItemDownloading = false;
+            activeItemPct = progressPct;
+        } else {
+            String key = FileLoader.getAttachFileName(m.getDocument());
+            Float p = ImageLoader.getInstance().getFileProgress(key);
+            if (p != null && p < 1f) {
+                activeItemDownloading = true;
+                activeItemPct = Math.min(99, (int) (p * 100));
+                progressPhase = "Downloading from source";
+                progressPct = activeItemPct;
+            } else if (FileLoader.getInstance(current.account).isLoadingFile(key)) {
+                activeItemDownloading = true;
+                activeItemPct = -1;
+                progressPhase = "Downloading from source";
+                progressPct = -1;
+            } else if (activeItemDownloading) {
+                activeItemDownloading = false;
+                activeItemPct = -1;
+                progressPhase = "Preparing upload";
+                progressPct = -1;
+            }
+        }
+        if (wasDl != activeItemDownloading || wasPct != activeItemPct || !java.util.Objects.equals(wasPhase, progressPhase)) {
+            changed();
+        }
+    }
 
     /** Which part is uploading right now, e.g. "part 3/49" - shown in the Uploading line. */
     public static void setUploadLabel(String s) {
@@ -533,6 +647,7 @@ public class LockedTransferRunner {
         for (MessageObject m : messages) {
             if (m != null && m.messageOwner != null && m.getId() > 0) {
                 ids.add(m.getId());
+                job.labels.put(m.getId(), labelFor(m));
             }
         }
         job.setIds(ids);
@@ -610,7 +725,11 @@ public class LockedTransferRunner {
         failStreak = 0;
         autoResumeRetries = 0;
         forwardIsolate = false;
+        activeItemLabel = "";
+        activeItemPct = -1;
+        activeItemDownloading = false;
         job.lastError = null;
+        AndroidUtilities.runOnUIThread(itemTicker);
         threadTop = preloadedThreadTop;
         status = "Starting...";
         startService();
@@ -639,6 +758,13 @@ public class LockedTransferRunner {
             @Override
             public void onItemStart(MessageObject m) {
                 activeItemId = m.getId();
+                String lbl = job.labels.get(m.getId());
+                activeItemLabel = lbl != null ? lbl : labelFor(m);
+                activeItemPct = -1;
+                activeItemDownloading = false;
+                if (progressPhase == null || progressPhase.isEmpty()) {
+                    progressPhase = "Preparing";
+                }
                 job.markInflight(m.getId());
                 LockedTransferStore.changed();
                 changed();
@@ -659,6 +785,9 @@ public class LockedTransferRunner {
                 detail = "";
                 progressPct = -1;
                 progressPhase = "";
+                activeItemLabel = "";
+                activeItemPct = -1;
+                activeItemDownloading = false;
                 if (result == com.radolyn.ayugram.utils.seq.AyuSequentialUtils.SEND_UNCERTAIN) {
                     job.markUncertain(m.getId());
                 } else {
@@ -887,6 +1016,12 @@ public class LockedTransferRunner {
         for (int id : batch) {
             job.markInflight(id);
         }
+        String firstLabel = job.labels.get(batch.get(0));
+        activeItemLabel = (firstLabel != null ? firstLabel : "#" + batch.get(0)) + (batch.size() > 1 ? " +" + (batch.size() - 1) : "");
+        activeItemPct = -1;
+        activeItemDownloading = false;
+        progressPhase = "Forwarding (server-side)";
+        progressPct = -1;
         int done = job.count(LockedTransferJob.SENT);
         status = "Sending " + (done + 1) + " of " + job.ids.size() + "...";
         LockedTransferStore.changed();
@@ -915,6 +1050,8 @@ public class LockedTransferRunner {
                 forwardIsolate = false;
                 failStreak = 0;
                 autoResumeRetries = 0;
+                activeItemLabel = "";
+                progressPhase = "";
                 LockedTransferStore.changed();
                 changed();
                 step();
@@ -1009,6 +1146,10 @@ public class LockedTransferRunner {
         forward = null;
         current = null;
         cache.clear();
+        activeItemId = 0;
+        activeItemLabel = "";
+        activeItemPct = -1;
+        activeItemDownloading = false;
         status = error == null ? "Done." : error;
         if (error != null) {
             final String shown = "Locked transfer stopped: " + error;

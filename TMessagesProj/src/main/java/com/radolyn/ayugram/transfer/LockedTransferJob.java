@@ -38,6 +38,8 @@ public class LockedTransferJob {
     public String splitStates = "";
     public final ArrayList<Integer> ids = new ArrayList<>();
     public char[] states = new char[0];
+    /** v4.55: short per-item display labels (file name or media description), captured at enqueue. */
+    public final java.util.HashMap<Integer, String> labels = new java.util.HashMap<>();
 
     public void setIds(List<Integer> list) {
         ids.clear();

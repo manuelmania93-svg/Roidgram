@@ -772,3 +772,43 @@ def test_v454_static():
 
 
 test_v454_static()
+
+
+# ---------------- v4.55 (job card shows current item name, phase, and progress) ----------------
+# The Locked transfers job card now shows which item is being worked on (real file name
+# when available, else a media description), which phase it is in (downloading from
+# source / uploading / server-side forwarding), a per-item progress bar (determinate when
+# byte progress exists, indeterminate otherwise), and an always-on job-level bar.
+def test_v455_static():
+    job = open('TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/LockedTransferJob.java', encoding='utf-8').read()
+    store = open('TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/LockedTransferStore.java', encoding='utf-8').read()
+    runner = open('TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/LockedTransferRunner.java', encoding='utf-8').read()
+    act = open('TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/LockedTransfersActivity.java', encoding='utf-8').read()
+
+    # per-item labels: model + persistence (backward compatible)
+    assert 'public final java.util.HashMap<Integer, String> labels = new java.util.HashMap<>();' in job
+    assert 'optJSONObject("labels")' in store
+    assert 'o.put("labels", lbs)' in store
+
+    # labels are captured at enqueue for every message
+    assert 'job.labels.put(m.getId(), labelFor(m));' in runner
+    assert 'static String labelFor(MessageObject m)' in runner
+
+    # runner exposes the active item's label/phase and polls source-download progress
+    assert 'public static String getActiveItemLabel()' in runner
+    assert 'public static int getActiveItemPct()' in runner
+    assert 'private static final Runnable itemTicker' in runner
+    assert 'ImageLoader.getInstance().getFileProgress(key)' in runner
+    assert '"Downloading from source"' in runner
+    assert '"Forwarding (server-side)"' in runner
+    assert 'activeItemDownloading = false;' in runner
+
+    # card: current-item line, always-on job bar, indeterminate per-item bar
+    assert 'text("Current: " + label, false, false)' in act
+    assert 'jobBar.setMax(total);' in act
+    assert 'pb.setIndeterminate(true);' in act
+
+    print("v4.55 static: 4/4")
+
+
+test_v455_static()

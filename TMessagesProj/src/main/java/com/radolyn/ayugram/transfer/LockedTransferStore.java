@@ -9,6 +9,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.util.ArrayList;
+import java.util.Iterator;
 
 /** Persists locked-transfer jobs. Whatever was in flight at load time becomes uncertain. */
 public class LockedTransferStore {
@@ -92,6 +93,17 @@ public class LockedTransferStore {
                 j.lastError = o.optString("error", null);
                 JSONArray ids = o.getJSONArray("ids");
                 String st = o.getString("states");
+                // v4.55: per-item display labels; absent on pre-v4.55 jobs.
+                JSONObject lbs = o.optJSONObject("labels");
+                if (lbs != null) {
+                    for (Iterator<String> it = lbs.keys(); it.hasNext();) {
+                        String k = it.next();
+                        try {
+                            j.labels.put(Integer.parseInt(k), lbs.optString(k, ""));
+                        } catch (NumberFormatException ignore) {
+                        }
+                    }
+                }
                 ArrayList<Integer> list = new ArrayList<>();
                 for (int k = 0; k < ids.length(); k++) {
                     list.add(ids.getInt(k));
@@ -136,6 +148,13 @@ public class LockedTransferStore {
                 o.put("created", j.createdAt);
                 if (j.lastError != null) {
                     o.put("error", j.lastError);
+                }
+                if (!j.labels.isEmpty()) {
+                    JSONObject lbs = new JSONObject();
+                    for (java.util.Map.Entry<Integer, String> e : j.labels.entrySet()) {
+                        lbs.put(String.valueOf(e.getKey()), e.getValue());
+                    }
+                    o.put("labels", lbs);
                 }
                 o.put("ids", new JSONArray(j.ids));
                 o.put("states", new String(j.states));

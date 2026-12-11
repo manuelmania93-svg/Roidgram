@@ -586,15 +586,31 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
                 + "  |  failed " + j.count(LockedTransferJob.FAILED)
                 + "  |  uncertain " + j.count(LockedTransferJob.UNCERTAIN)
                 + (j.threadId != 0 ? "  |  into a topic" : ""), false, false));
+        // v4.55: job-level determinate progress bar for any unfinished job.
+        int sentCount = j.count(LockedTransferJob.SENT);
+        if (sentCount < total || running) {
+            android.widget.ProgressBar jobBar = new android.widget.ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal);
+            jobBar.setMax(total);
+            jobBar.setProgress(sentCount);
+            c.addView(jobBar, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, AndroidUtilities.dp(8)));
+        }
         if (running) {
             c.addView(text(LockedTransferRunner.getStatus(), false, true));
+            String label = LockedTransferRunner.getActiveItemLabel();
+            if (label != null && !label.isEmpty()) {
+                c.addView(text("Current: " + label, false, false));
+            }
             int pct = LockedTransferRunner.getProgressPct();
             String phase = LockedTransferRunner.getProgressPhase();
-            if (pct >= 0 && phase != null && !phase.isEmpty()) {
-                c.addView(text(phase + "  " + pct + "%", false, false));
+            if (phase != null && !phase.isEmpty()) {
+                c.addView(text(phase + (pct >= 0 ? "  " + pct + "%" : ""), false, false));
                 android.widget.ProgressBar pb = new android.widget.ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal);
-                pb.setMax(100);
-                pb.setProgress(pct);
+                if (pct >= 0) {
+                    pb.setMax(100);
+                    pb.setProgress(pct);
+                } else {
+                    pb.setIndeterminate(true);
+                }
                 c.addView(pb, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, AndroidUtilities.dp(8)));
             }
             String det = LockedTransferRunner.getDetail();
