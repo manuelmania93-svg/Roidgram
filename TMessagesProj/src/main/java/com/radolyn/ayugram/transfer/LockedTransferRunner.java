@@ -55,6 +55,8 @@ public class LockedTransferRunner {
     // v4.53: after a multi-id forward batch fails on one bad id, the next batch carries a
     // single id so the bad one is isolated and marked failed instead of blocking the rest.
     private static boolean forwardIsolate;
+    /** v4.65: strict order - an uncertain item BLOCKS the queue instead of being skipped. */
+    private static volatile boolean stoppedOnUncertain;
     private static final HashMap<Integer, MessageObject> cache = new HashMap<>();
     private static MessageObject threadTop;
     private static Listener listener;
@@ -758,6 +760,7 @@ public class LockedTransferRunner {
         }
         current = job;
         stopRequested = false;
+        stoppedOnUncertain = false;
         // v4.59: hold a partial wake lock for the whole job so the download->upload chain
         // keeps running with the screen off (his ROM is aggressive about background work).
         acquireWakeLock();
@@ -836,6 +839,7 @@ public class LockedTransferRunner {
                 activeItemDownloading = false;
                 if (result == com.radolyn.ayugram.utils.seq.AyuSequentialUtils.SEND_UNCERTAIN) {
                     job.markUncertain(m.getId());
+                    stoppedOnUncertain = true;
                 } else {
                     job.markDone(m.getId(), sent);
                 }
@@ -989,6 +993,10 @@ public class LockedTransferRunner {
                         finish("Canceled. Parts already sent stay in the target chat.");
                     } else if (stopRequested) {
                         finish("Paused.");
+                    } else if (stoppedOnUncertain) {
+                        // v4.65 strict order: NEVER continue past an unconfirmed item. The job
+                        // stops here; Resend uncertain requeues it in place, order preserved.
+                        finish("Stopped at an unconfirmed item - it may or may not have arrived. Check the chat, then tap Resend uncertain: nothing was skipped, everything keeps its order.");
                     } else {
                         autoResumeBatch(job, reason);
                     }

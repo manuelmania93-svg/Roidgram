@@ -891,5 +891,13 @@ def test_v456_static():
 
     print("v4.63 static: 3/3")
 
+    # v4.65: strict order - uncertain blocks the queue.
+    runner3 = open("TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/LockedTransferRunner.java", encoding="utf-8").read()
+    assert "stoppedOnUncertain = true;" in runner3
+    assert "Stopped at an unconfirmed item" in runner3
+    assert runner3.count("stoppedOnUncertain = false;") >= 1
+
+    print("v4.65 static: 3/3")
+
 
 test_v456_static()
