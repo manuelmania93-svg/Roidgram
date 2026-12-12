@@ -68,7 +68,7 @@ public class LockedTransferService extends Service {
             // of dying with the app. User-paused jobs carry lastError and are left alone.
             boolean resumedAny = false;
             for (LockedTransferJob next : LockedTransferStore.all()) {
-                if (next.hasPending() && next.lastError == null && org.telegram.messenger.UserConfig.getInstance(next.account).isClientActivated()) {
+                if (next.hasPending() && next.lastError == null && LockedTransferRunner.ownerMatches(next)) {
                     LockedTransferRunner.start(next, null);
                     resumedAny = true;
                     break;

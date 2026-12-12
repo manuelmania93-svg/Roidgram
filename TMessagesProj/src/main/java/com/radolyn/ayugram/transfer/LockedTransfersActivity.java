@@ -703,11 +703,36 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
                 showDialog(b.create());
             }));
         } else {
-            if (j.hasPending()) {
+            if (j.accountOwnerId == 0 && j.isUnfinished()) {
+                row.addView(button("Confirm original account", v -> {
+                    final long owner = LockedTransferRunner.activeOwner(j);
+                    if (owner <= 0) {
+                        android.widget.Toast.makeText(ctx, "Sign in to the original account first.", android.widget.Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    org.telegram.tgnet.TLRPC.User user = UserConfig.getInstance(j.account).getCurrentUser();
+                    if (user == null || user.id != owner) return;
+                    AlertDialog.Builder b = new AlertDialog.Builder(ctx);
+                    b.setTitle("Confirm the original account");
+                    b.setMessage("This older job did not save the account identity. Confirm only if "
+                            + org.telegram.messenger.UserObject.getUserName(user) + " (account " + (j.account + 1)
+                            + ", Telegram ID " + owner + ") is the original account. This will not send or retry anything.");
+                    b.setPositiveButton("Confirm account", (d, w) -> {
+                        if (LockedTransferRunner.activeOwner(j) != owner || j.accountOwnerId != 0) return;
+                        j.accountOwnerId = owner;
+                        j.lastError = "Account confirmed. Leave paused until you are ready to Resume.";
+                        LockedTransferStore.changed();
+                        rebuild();
+                    });
+                    b.setNegativeButton("Cancel", null);
+                    showDialog(b.create());
+                }));
+            }
+            if (j.hasPending() && j.accountOwnerId != 0) {
                 // v4.65: every card continues on its own - tap queues it behind the running one.
                 row.addView(button("Resume", v -> LockedTransferRunner.start(j, null)));
             }
-            if (j.count(LockedTransferJob.FAILED) > 0) {
+            if (LockedTransferRunner.ownerMatches(j) && j.count(LockedTransferJob.FAILED) > 0) {
                 row.addView(button("Retry failed", v -> {
                     j.requeue(LockedTransferJob.FAILED);
                     j.lastError = null;
@@ -718,7 +743,7 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
                     }
                 }));
             }
-            if (u > 0) {
+            if (LockedTransferRunner.ownerMatches(j) && u > 0) {
                 row.addView(button("Resend uncertain", v -> {
                     AlertDialog.Builder b = new AlertDialog.Builder(ctx);
                     b.setTitle("Resend " + u + " uncertain item(s)?");
@@ -739,7 +764,7 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
                 }));
             }
             // v4.67: mass-missing decision - only shown while the guard holds the job.
-            if (j.missingGuardHold) {
+            if (LockedTransferRunner.ownerMatches(j) && j.missingGuardHold) {
                 row.addView(button("Skip missing", v -> {
                     AlertDialog.Builder b = new AlertDialog.Builder(ctx);
                     b.setTitle("Skip " + j.missingIds.size() + " missing item(s)?");

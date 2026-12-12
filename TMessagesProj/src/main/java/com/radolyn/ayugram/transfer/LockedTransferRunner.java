@@ -9,6 +9,8 @@ import com.radolyn.ayugram.AyuForward;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.ChatObject;
+import org.telegram.messenger.MessagesStorage;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.ImageLoader;
@@ -45,10 +47,12 @@ public class LockedTransferRunner {
     private static final int MAX_FAIL_STREAK = 5;
     private static final int MAX_AUTO_RESUME = 8;
 
-    private static LockedTransferJob current;
+    private static volatile LockedTransferJob current;
+    private static LockedTransferJob seedOwner;
+    private static final HashMap<Integer, MessageObject> seedCache = new HashMap<>();
     private static AyuForward forward;
-    private static boolean stopRequested;
-    private static boolean cancelRequested;
+    private static volatile boolean stopRequested;
+    private static volatile boolean cancelRequested;
     private static String status = "";
     private static int failStreak;
     private static int autoResumeRetries;
@@ -676,6 +680,9 @@ public class LockedTransferRunner {
         job.id = Long.toHexString(System.currentTimeMillis()) + Long.toHexString(Utilities.random.nextLong() & 0xffffff);
         job.reupload = reupload;
         job.account = account;
+        job.accountOwnerId = UserConfig.getInstance(account).getClientUserId();
+        job.sourcePeerKind = dialogKind(account, sourceDialogId);
+        job.targetPeerKind = dialogKind(account, targetDialogId);
         job.sourceDialogId = sourceDialogId;
         job.targetDialogId = targetDialogId;
         job.threadId = threadId;
@@ -688,6 +695,11 @@ public class LockedTransferRunner {
         ArrayList<Integer> ids = new ArrayList<>();
         for (MessageObject m : messages) {
             if (m != null && m.messageOwner != null && m.getId() > 0) {
+                int rawKind = peerKind(m.messageOwner.peer_id);
+                if (job.sourcePeerKind == TransferPeerBinding.UNKNOWN && rawKind != TransferPeerBinding.UNKNOWN
+                        && nativeDialog(m.messageOwner, job.accountOwnerId) == sourceDialogId) {
+                    job.sourcePeerKind = rawKind;
+                }
                 ids.add(m.getId());
                 job.labels.put(m.getId(), labelFor(m));
             }
@@ -695,13 +707,56 @@ public class LockedTransferRunner {
         job.setIds(ids);
         LockedTransferStore.add(job);
         if (current == null) {
+            seedOwner = job;
+            seedCache.clear();
             for (MessageObject m : messages) {
-                if (m != null && m.getId() > 0) {
-                    cache.put(m.getId(), m);
+                if (m != null && m.getId() > 0 && m.currentAccount == account && m.messageOwner != null
+                        && matchesPeer(job.sourcePeerKind, sourceDialogId, m.messageOwner, job.accountOwnerId)) {
+                    seedCache.put(m.getId(), m);
                 }
             }
         }
         return job;
+    }
+
+    public static long activeOwner(LockedTransferJob job) {
+        return job.account >= 0 && job.account < UserConfig.MAX_ACCOUNT_COUNT
+                ? UserConfig.getInstance(job.account).getClientUserId() : 0;
+    }
+
+    static boolean ownerMatches(LockedTransferJob job) {
+        return TransferPeerBinding.ownerMatches(job.accountOwnerId, activeOwner(job));
+    }
+
+    private static int dialogKind(int account, long dialogId) {
+        if (org.telegram.messenger.DialogObject.isUserDialog(dialogId)) return TransferPeerBinding.USER;
+        if (!org.telegram.messenger.DialogObject.isChatDialog(dialogId)) return TransferPeerBinding.UNKNOWN;
+        return chatKind(MessagesController.getInstance(account).getChat(-dialogId));
+    }
+
+    private static int chatKind(TLRPC.Chat chat) {
+        if (ChatObject.isKickedFromChat(chat) || chat.min || chat.left) return TransferPeerBinding.UNKNOWN;
+        if (ChatObject.isChannel(chat)) return TransferPeerBinding.CHANNEL;
+        return chat instanceof TLRPC.TL_chat ? TransferPeerBinding.GROUP : TransferPeerBinding.UNKNOWN;
+    }
+
+    private static int peerKind(TLRPC.Peer peer) {
+        if (peer instanceof TLRPC.TL_peerChannel) return TransferPeerBinding.CHANNEL;
+        if (peer instanceof TLRPC.TL_peerChat) return TransferPeerBinding.GROUP;
+        if (peer instanceof TLRPC.TL_peerUser) return TransferPeerBinding.USER;
+        return TransferPeerBinding.UNKNOWN;
+    }
+
+    private static long nativeDialog(TLRPC.Message m, long owner) {
+        if (m.peer_id == null) return 0;
+        if (m.peer_id instanceof TLRPC.TL_peerUser && !m.out && m.peer_id.user_id == owner) {
+            return m.from_id instanceof TLRPC.TL_peerUser ? m.from_id.user_id : 0;
+        }
+        return org.telegram.messenger.DialogObject.getPeerDialogId(m.peer_id);
+    }
+
+    private static boolean matchesPeer(int kind, long dialog, TLRPC.Message m, long owner) {
+        return TransferPeerBinding.matches(kind, dialog, peerKind(m.peer_id), nativeDialog(m, owner));
     }
 
     private static long hashOf(int account, long dialogId) {
@@ -750,9 +805,10 @@ public class LockedTransferRunner {
             android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Queued behind the running transfer. It starts when that one finishes or is paused.", android.widget.Toast.LENGTH_LONG).show();
             return;
         }
-        if (!UserConfig.getInstance(job.account).isClientActivated()) {
-            job.lastError = "Account " + (job.account + 1) + " is not logged in.";
-            android.widget.Toast.makeText(ApplicationLoader.applicationContext, job.lastError, android.widget.Toast.LENGTH_LONG).show();
+        if (!ownerMatches(job)) {
+            job.lastError = job.accountOwnerId == 0
+                    ? "Confirm the original account on this older job before resuming."
+                    : "The original account for this transfer is not active. Queue unchanged.";
             LockedTransferStore.changed();
             changed();
             return;
@@ -762,6 +818,15 @@ public class LockedTransferRunner {
             return;
         }
         current = job;
+        job.missingGuardHold = false;
+        job.missingIds.clear();
+        LockedTransferStore.changed();
+        cache.clear();
+        if (seedOwner == job) {
+            cache.putAll(seedCache);
+            seedOwner = null;
+            seedCache.clear();
+        }
         stopRequested = false;
         stoppedOnUncertain = false;
         // v4.59: hold a partial wake lock for the whole job so the download->upload chain
@@ -776,30 +841,55 @@ public class LockedTransferRunner {
         activeItemDownloading = false;
         job.lastError = null;
         AndroidUtilities.runOnUIThread(itemTicker);
-        threadTop = preloadedThreadTop;
-        status = "Starting...";
+        threadTop = null;
+        status = "Checking transfer accounts and chats...";
         startService();
-        if (job.threadId != 0 && threadTop == null) {
-            status = "Loading destination topic...";
-            fetch(job.account, job.targetDialogId, job.targetHash, java.util.Collections.singletonList(job.threadId), (list, err) -> {
-                if (current != job) {
+        resolvePeer(job, true, source -> {
+            if (current != job) return;
+            if (source == null) {
+                finish("Could not verify the source chat on the original account. Queue unchanged.");
+                return;
+            }
+            resolvePeer(job, false, target -> {
+                if (current != job) return;
+                if (target == null) {
+                    finish("Could not verify the destination chat on the original account. Queue unchanged.");
                     return;
                 }
-                if (err != null || list.isEmpty()) {
-                    finish("Could not load the destination topic" + (err != null ? " (" + err + ")" : "") + ". Nothing was sent.");
-                    return;
+                job.sourcePeerKind = source.kind;
+                job.targetPeerKind = target.kind;
+                job.sourceHash = source.hash;
+                job.targetHash = target.hash;
+                LockedTransferStore.changed();
+                if (stopRequested) { step(); return; }
+                if (job.threadId == 0) {
+                    begin(job);
+                } else if (preloadedThreadTop != null && preloadedThreadTop.currentAccount == job.account
+                        && preloadedThreadTop.getId() == job.threadId && preloadedThreadTop.messageOwner != null
+                        && matchesPeer(target.kind, target.dialog, preloadedThreadTop.messageOwner, job.accountOwnerId)) {
+                    threadTop = preloadedThreadTop;
+                    begin(job);
+                } else {
+                    status = "Loading destination topic...";
+                    fetch(job, false, java.util.Collections.singletonList(job.threadId), (list, err) -> {
+                        if (current != job) return;
+                        if (stopRequested) { step(); return; }
+                        if (err != null || list.isEmpty()) {
+                            finish("Could not verify the destination topic. Queue unchanged.");
+                            return;
+                        }
+                        threadTop = list.get(0);
+                        begin(job);
+                    });
                 }
-                threadTop = list.get(0);
-                begin(job);
             });
-        } else {
-            begin(job);
-        }
+        });
     }
 
     private static void begin(LockedTransferJob job) {
         forward = new AyuForward(job.account, threadTop, 0, null, 0, 0, null);
         forward.setCompressOversize(true);
+        forward.setTransferOwner(job.accountOwnerId);
         forward.setItemListener(new AyuForward.ItemListener() {
             @Override
             public void onItemStart(MessageObject m) {
@@ -911,7 +1001,7 @@ public class LockedTransferRunner {
         progressPhase = "Verifying";
         progressPct = -1;
         changed();
-        fetch(job.account, job.sourceDialogId, job.sourceHash, toVerify, (list, err) -> {
+        fetch(job, true, toVerify, (list, err) -> {
             if (current != job) {
                 return;
             }
@@ -927,6 +1017,7 @@ public class LockedTransferRunner {
                 if (current != job) {
                     return;
                 }
+                if (!ownerMatches(job)) { finish("Original account is no longer active. Queue held."); return; }
                 if (!Boolean.TRUE.equals(ok)) {
                     // Scan failed: conservative - nothing is resent without the check.
                     finish("Could not check the target chat for copies (scan failed). Nothing was resent - tap Resume to try again.");
@@ -1053,6 +1144,7 @@ public class LockedTransferRunner {
                 }
                 return;
             }
+            if (!ownerMatches(job)) { finish("Original account is no longer active. Queue held."); return; }
             if (failStreak >= MAX_FAIL_STREAK) {
                 autoResumeBatch(job, MAX_FAIL_STREAK + " items in a row could not be sent");
                 return;
@@ -1097,7 +1189,7 @@ public class LockedTransferRunner {
                 }
                 status = "Loading messages from the source chat...";
                 changed();
-                fetch(job.account, job.sourceDialogId, job.sourceHash, want, (list, err) -> {
+                fetch(job, true, want, (list, err) -> {
                     if (current != job) {
                         return;
                     }
@@ -1120,13 +1212,15 @@ public class LockedTransferRunner {
                             missing.add(id);
                         }
                     }
-                    if (missing.size() > 5 && missing.size() * 5 > want.size()) {
+                    if (missing.size() == want.size() || (missing.size() > 5 && missing.size() * 5 > want.size())) {
                         job.missingGuardHold = true;
                         job.missingIds.clear();
                         job.missingIds.addAll(missing);
                         finish(missing.size() + " of " + want.size() + " source messages came back empty from Telegram - deleted in the source chat, auto-delete, or expired view-once media? Check the source chat, then Resume to try again or Skip missing to continue without them. Nothing was marked failed.");
                         return;
                     }
+                    job.missingGuardHold = false;
+                    job.missingIds.clear();
                     for (int id : missing) {
                         job.markMissing(id);
                         job.missingMarked++;
@@ -1514,7 +1608,7 @@ public class LockedTransferRunner {
         changed();
         if (error == null) {
             for (LockedTransferJob next : LockedTransferStore.all()) {
-                if (next != job && next.hasPending() && next.lastError == null && UserConfig.getInstance(next.account).isClientActivated()) {
+                if (next != job && next.hasPending() && next.lastError == null && ownerMatches(next)) {
                     startInternal(next, null);
                     break;
                 }
@@ -1535,7 +1629,7 @@ public class LockedTransferRunner {
             return;
         }
         for (LockedTransferJob next : LockedTransferStore.all()) {
-            if (next.hasPending() && next.lastError == null && UserConfig.getInstance(next.account).isClientActivated()) {
+            if (next.hasPending() && next.lastError == null && ownerMatches(next)) {
                 autoResumed = true;
                 start(next, null);
                 break;
@@ -1592,20 +1686,74 @@ public class LockedTransferRunner {
         void done(ArrayList<MessageObject> list, String error);
     }
 
-    /** Loads messages by id. Channels use the stored access hash, so no chat cache is needed. */
-    public static void fetch(int account, long dialogId, long hash, List<Integer> ids, FetchCallback cb) {
+    private static final class BoundPeer {
+        final int kind;
+        final long dialog, hash;
+        BoundPeer(int kind, long dialog, long hash) { this.kind = kind; this.dialog = dialog; this.hash = hash; }
+    }
+
+    private static void resolvePeer(LockedTransferJob job, boolean source, Utilities.Callback<BoundPeer> result) {
+        long dialog = source ? job.sourceDialogId : job.targetDialogId;
+        int savedKind = source ? job.sourcePeerKind : job.targetPeerKind;
+        if (!ownerMatches(job)) { result.run(null); return; }
+        if (org.telegram.messenger.DialogObject.isUserDialog(dialog)) {
+            int kind = TransferPeerBinding.resolve(savedKind, TransferPeerBinding.USER, dialog, 0);
+            result.run(kind == TransferPeerBinding.UNKNOWN ? null : new BoundPeer(kind, dialog, 0));
+            return;
+        }
+        if (!org.telegram.messenger.DialogObject.isChatDialog(dialog)) { result.run(null); return; }
+        MessagesController controller = MessagesController.getInstance(job.account);
+        TLRPC.Chat live = controller.getChat(-dialog);
+        if (live != null && !live.min) {
+            completePeer(job, dialog, savedKind, live, result);
+            return;
+        }
+        MessagesStorage storage = MessagesStorage.getInstance(job.account);
+        storage.getStorageQueue().postRunnable(() -> {
+            TLRPC.Chat stored = storage.getChat(-dialog);
+            AndroidUtilities.runOnUIThread(() -> {
+                if (!ownerMatches(job) || current != job) { result.run(null); return; }
+                TLRPC.Chat latest = controller.getChat(-dialog);
+                if (latest != null && !latest.min) {
+                    completePeer(job, dialog, savedKind, latest, result);
+                } else {
+                    completePeer(job, dialog, savedKind, stored, peer -> {
+                        if (peer != null) controller.putChat(stored, true);
+                        result.run(peer);
+                    });
+                }
+            });
+        });
+    }
+
+    private static void completePeer(LockedTransferJob job, long dialog, int savedKind, TLRPC.Chat chat,
+                                     Utilities.Callback<BoundPeer> result) {
+        if (!ownerMatches(job) || chat == null || chat.id != -dialog) { result.run(null); return; }
+        long hash = chat.access_hash;
+        int kind = TransferPeerBinding.resolve(savedKind, chatKind(chat), dialog, hash);
+        result.run(kind == TransferPeerBinding.UNKNOWN ? null : new BoundPeer(kind, dialog, hash));
+    }
+
+    private static void fetch(LockedTransferJob job, boolean source, List<Integer> ids, FetchCallback cb) {
+        if (current != job) return;
+        if (stopRequested) { step(); return; }
+        if (!ownerMatches(job)) { cb.done(null, "original account is not active"); return; }
+        resolvePeer(job, source, peer -> {
+            if (current != job) return;
+            if (stopRequested) { step(); return; }
+            if (peer == null || !ownerMatches(job)) { cb.done(null, "chat identity or access could not be verified"); return; }
+            fetchBound(job, source, peer, ids, cb);
+        });
+    }
+
+    private static void fetchBound(LockedTransferJob job, boolean source, BoundPeer peer, List<Integer> ids, FetchCallback cb) {
         TLObject req;
-        if (dialogId <= -1000000000000L) {
+        if (peer.kind == TransferPeerBinding.CHANNEL) {
             TLRPC.TL_channels_getMessages r = new TLRPC.TL_channels_getMessages();
-            TLRPC.TL_inputChannel ic = new TLRPC.TL_inputChannel();
-            ic.channel_id = -dialogId - 1000000000000L;
-            ic.access_hash = hash;
-            TLRPC.Chat live = MessagesController.getInstance(account).getChat(ic.channel_id);
-            if (live != null) {
-                r.channel = MessagesController.getInputChannel(live);
-            } else {
-                r.channel = ic;
-            }
+            TLRPC.TL_inputChannel channel = new TLRPC.TL_inputChannel();
+            channel.channel_id = -peer.dialog;
+            channel.access_hash = peer.hash;
+            r.channel = channel;
             r.id.addAll(ids);
             req = r;
         } else {
@@ -1613,26 +1761,43 @@ public class LockedTransferRunner {
             r.id.addAll(ids);
             req = r;
         }
-        ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+        final HashSet<Integer> requested = new HashSet<>(ids);
+        ConnectionsManager.getInstance(job.account).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+            if (current != job) return;
+            if (stopRequested) { step(); return; }
+            if (!ownerMatches(job)) { cb.done(null, "original account is not active"); return; }
             if (error != null) {
-                if (error.text != null && error.text.startsWith("FLOOD_WAIT_")) {
-                    int wait = Math.max(1, Utilities.parseInt(error.text.substring("FLOOD_WAIT_".length())));
-                    AndroidUtilities.runOnUIThread(() -> fetch(account, dialogId, hash, ids, cb), (wait + 1) * 1000L);
+                int wait = FloodWaitTracker.parseSeconds(error.text);
+                if (wait > 0) {
+                    AndroidUtilities.runOnUIThread(() -> fetch(job, source, ids, cb), (wait + 1L) * 1000L);
                     return;
                 }
-                cb.done(null, error.text);
+                cb.done(null, error.text != null ? error.text : "Telegram rejected the request");
                 return;
             }
+            if (!(response instanceof TLRPC.messages_Messages) || response instanceof TLRPC.TL_messages_messagesNotModified) { cb.done(null, "unexpected response"); return; }
             TLRPC.messages_Messages res = (TLRPC.messages_Messages) response;
-            MessagesController.getInstance(account).putUsers(res.users, false);
-            MessagesController.getInstance(account).putChats(res.chats, false);
+            HashSet<Integer> seen = new HashSet<>();
+            for (TLRPC.Message m : res.messages) {
+                if (m == null || !TransferPeerBinding.acceptResult(requested, seen, m.id,
+                        m instanceof TLRPC.TL_messageEmpty, peer.kind, peer.dialog,
+                        peerKind(m.peer_id), nativeDialog(m, job.accountOwnerId))) {
+                    cb.done(null, "Telegram returned a message that did not match the requested chat or IDs");
+                    return;
+                }
+            }
+            if ((peer.kind == TransferPeerBinding.CHANNEL) != (res instanceof TLRPC.TL_messages_channelMessages)) {
+                cb.done(null, "response did not match the requested peer type");
+                return;
+            }
+            MessagesController.getInstance(job.account).putUsers(res.users, false);
+            MessagesController.getInstance(job.account).putChats(res.chats, false);
             ArrayList<MessageObject> out = new ArrayList<>();
             for (TLRPC.Message m : res.messages) {
-                if (m == null || m instanceof TLRPC.TL_messageEmpty) {
-                    continue;
+                if (!(m instanceof TLRPC.TL_messageEmpty)) {
+                    m.dialog_id = peer.dialog;
+                    out.add(new MessageObject(job.account, m, false, false));
                 }
-                m.dialog_id = dialogId;
-                out.add(new MessageObject(account, m, false, false));
             }
             cb.done(out, null);
         }));

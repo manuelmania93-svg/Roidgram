@@ -15,6 +15,9 @@ public class LockedTransferJob {
 
     public String id;
     public int account;
+    public long accountOwnerId;
+    public int sourcePeerKind;
+    public int targetPeerKind;
     public long sourceDialogId;
     public long targetDialogId;
     public int threadId;

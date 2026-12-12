@@ -78,6 +78,9 @@ public class LockedTransferStore {
                 LockedTransferJob j = new LockedTransferJob();
                 j.id = o.getString("id");
                 j.account = o.getInt("account");
+                j.accountOwnerId = o.optLong("accountOwnerId", 0);
+                j.sourcePeerKind = o.optInt("sourcePeerKind", 0);
+                j.targetPeerKind = o.optInt("targetPeerKind", 0);
                 j.sourceDialogId = o.getLong("source");
                 j.targetDialogId = o.getLong("target");
                 j.threadId = o.optInt("thread", 0);
@@ -171,6 +174,9 @@ public class LockedTransferStore {
                 JSONObject o = new JSONObject();
                 o.put("id", j.id);
                 o.put("account", j.account);
+                o.put("accountOwnerId", j.accountOwnerId);
+                o.put("sourcePeerKind", j.sourcePeerKind);
+                o.put("targetPeerKind", j.targetPeerKind);
                 o.put("source", j.sourceDialogId);
                 o.put("target", j.targetDialogId);
                 o.put("thread", j.threadId);

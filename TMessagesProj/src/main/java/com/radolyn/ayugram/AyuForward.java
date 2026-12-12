@@ -172,6 +172,19 @@ public class AyuForward {
     private volatile String currentStatusDetail;
     private volatile String lastFailureReason;
     private volatile boolean stopRequested;
+    private volatile long transferOwner;
+
+    public void setTransferOwner(long owner) {
+        transferOwner = owner;
+    }
+
+    private boolean transferOwnerActive() {
+        return transferOwner == 0 || org.telegram.messenger.UserConfig.getInstance(currentAccount).getClientUserId() == transferOwner;
+    }
+
+    private void dispatchForTransferOwner(Runnable send) {
+        if (transferOwnerActive()) send.run();
+    }
     private volatile boolean disposed;
     private volatile boolean detached;
 
@@ -1116,8 +1129,8 @@ public class AyuForward {
         );
         applySendContext(params, payStars);
 
-        return AyuSequentialUtils.dispatchSendSync(currentAccount, targetDialogId, null, true, false, () ->
-                SendMessagesHelper.getInstance(currentAccount).sendMessage(params)) == AyuSequentialUtils.SEND_CONFIRMED;
+        return AyuSequentialUtils.dispatchSendSync(currentAccount, targetDialogId, null, true, false, () -> dispatchForTransferOwner(() ->
+                SendMessagesHelper.getInstance(currentAccount).sendMessage(params)), null, () -> !transferOwnerActive()) == AyuSequentialUtils.SEND_CONFIRMED;
     }
 
     private boolean sendStickerSync(MessageObject messageObject, long targetDialogId, boolean notify, int scheduleDate, long payStars) {
@@ -1127,7 +1140,7 @@ public class AyuForward {
         MessageObject replyToMessage = replyToTopMessage;
         SendMessageChatArguments.Builder stickerChatArguments = new SendMessageChatArguments.Builder();
         stickerChatArguments.setQuickReplyShortcut(quickReplyShortcut, quickReplyShortcutId);
-        return AyuSequentialUtils.dispatchSendSync(currentAccount, targetDialogId, null, true, false, () ->
+        return AyuSequentialUtils.dispatchSendSync(currentAccount, targetDialogId, null, true, false, () -> dispatchForTransferOwner(() ->
                 SendMessagesHelper.getInstance(currentAccount).sendSticker(
                         messageObject.getDocument(),
                         null,
@@ -1146,7 +1159,7 @@ public class AyuForward {
                         payStars,
                         monoForumPeerId,
                         suggestionParams
-                )) == AyuSequentialUtils.SEND_CONFIRMED;
+                )), null, () -> !transferOwnerActive()) == AyuSequentialUtils.SEND_CONFIRMED;
     }
 
     /** v4.62: receipt of the last confirmed send on this forward run (serial loop = race-free). */
@@ -1162,8 +1175,8 @@ public class AyuForward {
         applySendContext(params, payStars);
         String effectiveUploadPath = !TextUtils.isEmpty(uploadTrackingPath) ? uploadTrackingPath : params.path;
         AyuSequentialUtils.SendReceipt receipt = new AyuSequentialUtils.SendReceipt();
-        int res = AyuSequentialUtils.dispatchSendSync(currentAccount, targetDialogId, effectiveUploadPath, waitForMessage, waitForUpload && !TextUtils.isEmpty(effectiveUploadPath), () ->
-                SendMessagesHelper.getInstance(currentAccount).sendMessage(params), receipt, () -> stopRequested || disposed);
+        int res = AyuSequentialUtils.dispatchSendSync(currentAccount, targetDialogId, effectiveUploadPath, waitForMessage, waitForUpload && !TextUtils.isEmpty(effectiveUploadPath), () -> dispatchForTransferOwner(() ->
+                SendMessagesHelper.getInstance(currentAccount).sendMessage(params)), receipt, () -> stopRequested || disposed || !transferOwnerActive());
         if (res == AyuSequentialUtils.SEND_CONFIRMED) {
             lastReceipt = receipt;
         }
@@ -1521,7 +1534,7 @@ public class AyuForward {
     }
 
     private boolean ensureTaskCanProceed(long taskId, CompletionCallback onComplete) {
-        if (disposed || !isTaskActive(taskId) || stopRequested) {
+        if (disposed || !isTaskActive(taskId) || stopRequested || !transferOwnerActive()) {
             finishRun(taskId, false, onComplete);
             return false;
         }
