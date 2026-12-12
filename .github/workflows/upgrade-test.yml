@@ -8,12 +8,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-24.04-arm
-            arch: arm64-v8a
+          - runner: ubuntu-24.04
+            arch: x86_64
             abi: arm64
           - runner: ubuntu-24.04
             arch: x86_64
-            abi: universal
+            abi: arm64-to-universal
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     env:
@@ -33,7 +33,9 @@ jobs:
           set -euxo pipefail
           for pair in 468:resume 469:reconcile; do
             code=${pair%:*}; name=${pair#*:}
-            gh release download "v13.1.1-$name-v$code-test" -R "$GITHUB_REPOSITORY" --pattern "Roidgram-v4.${code:1}-$APK_KIND.apk" --dir /tmp
+            kind=arm64
+            if [ "$APK_KIND" = arm64-to-universal ] && [ "$code" = 469 ]; then kind=universal; fi
+            gh release download "v13.1.1-$name-v$code-test" -R "$GITHUB_REPOSITORY" --pattern "Roidgram-v4.${code:1}-$kind.apk" --dir /tmp
           done
           for apk in /tmp/Roidgram-v4.*.apk; do
             sha256sum "$apk"
