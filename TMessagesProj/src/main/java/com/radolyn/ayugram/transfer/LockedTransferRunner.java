@@ -998,7 +998,7 @@ public class LockedTransferRunner {
         }
         TLRPC.Document sd = src.messageOwner.media.document;
         String sName = null;
-        int sDur = 0;
+        double sDur = 0;
         for (TLRPC.DocumentAttribute a : sd.attributes) {
             if (a instanceof TLRPC.TL_documentAttributeFilename) {
                 sName = a.file_name;
@@ -1017,7 +1017,7 @@ public class LockedTransferRunner {
             }
             TLRPC.Document td = m.media.document;
             String tName = null;
-            int tDur = 0;
+            double tDur = 0;
             for (TLRPC.DocumentAttribute a : td.attributes) {
                 if (a instanceof TLRPC.TL_documentAttributeFilename) {
                     tName = a.file_name;
@@ -1027,7 +1027,7 @@ public class LockedTransferRunner {
             }
             boolean nameEq = sName != null && sName.equals(tName);
             boolean sizeEq = sd.size > 0 && sd.size == td.size;
-            boolean durEq = sDur > 0 && sDur == tDur;
+            boolean durEq = sDur > 0 && Math.abs(sDur - tDur) <= 1.0; // encoders shift it slightly on re-compression
             if ((sizeEq && (nameEq || durEq)) || (nameEq && durEq)) {
                 count++;
                 if (earliest == 0 || m.id < earliest) {
