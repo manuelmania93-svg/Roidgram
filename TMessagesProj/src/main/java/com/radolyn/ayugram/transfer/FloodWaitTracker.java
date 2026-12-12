@@ -13,7 +13,37 @@ public final class FloodWaitTracker {
 
     private static final long[] untilMs = new long[UserConfig.MAX_ACCOUNT_COUNT];
 
+    // Per-item flood evidence: which exact local message id / upload path the server
+    // refused with a rate limit. An active account-level timer alone never proves an
+    // item was flood-rejected (an unrelated op on the account can set the timer).
+    private static final java.util.ArrayList<java.util.HashSet<Integer>> rejectedMsgIds = new java.util.ArrayList<>();
+    private static final java.util.ArrayList<java.util.HashSet<String>> rejectedPaths = new java.util.ArrayList<>();
+
+    static {
+        for (int i = 0; i < UserConfig.MAX_ACCOUNT_COUNT; i++) {
+            rejectedMsgIds.add(new java.util.HashSet<>());
+            rejectedPaths.add(new java.util.HashSet<>());
+        }
+    }
+
     private FloodWaitTracker() {
+    }
+
+    /** Test hook: clears timers and all per-item evidence. */
+    public static void resetForTests() {
+        for (int i = 0; i < untilMs.length; i++) {
+            untilMs[i] = 0;
+        }
+        synchronized (rejectedMsgIds) {
+            for (java.util.HashSet<Integer> s : rejectedMsgIds) {
+                s.clear();
+            }
+        }
+        synchronized (rejectedPaths) {
+            for (java.util.HashSet<String> s : rejectedPaths) {
+                s.clear();
+            }
+        }
     }
 
     /** Seconds Telegram asked to wait, or -1 when the text is not a rate-limit error. */
@@ -58,6 +88,66 @@ public final class FloodWaitTracker {
             untilMs[account] = until;
         }
         return sec;
+    }
+
+    /** The server refused THIS exact outgoing message with a rate limit. */
+    public static void noteRejectedMessage(int account, int localMsgId, String errorText) {
+        if (note(account, errorText, "message send") <= 0 || localMsgId == 0) {
+            return;
+        }
+        if (account < 0 || account >= rejectedMsgIds.size()) {
+            return;
+        }
+        synchronized (rejectedMsgIds) {
+            rejectedMsgIds.get(account).add(localMsgId);
+        }
+    }
+
+    /** The server refused an upload part of THIS exact file with a rate limit. */
+    public static void noteRejectedPath(int account, String path, String errorText) {
+        if (note(account, errorText, "upload part") <= 0 || path == null || path.isEmpty()) {
+            return;
+        }
+        if (account < 0 || account >= rejectedPaths.size()) {
+            return;
+        }
+        synchronized (rejectedPaths) {
+            rejectedPaths.get(account).add(path);
+        }
+    }
+
+    /**
+     * One-shot check: was THIS exact send (its bound local message id or its upload
+     * file) rate-limit-rejected? Consumes the evidence, so a stale rejection can never
+     * justify retrying a later, different failure of the same or another item.
+     */
+    public static boolean consumeRejected(int account, int localMsgId, String uploadPath) {
+        if (account < 0 || account >= rejectedMsgIds.size()) {
+            return false;
+        }
+        boolean hit = false;
+        synchronized (rejectedMsgIds) {
+            if (localMsgId != 0) {
+                hit = rejectedMsgIds.get(account).remove(localMsgId);
+            }
+        }
+        if (!hit && uploadPath != null && !uploadPath.isEmpty()) {
+            synchronized (rejectedPaths) {
+                hit = rejectedPaths.get(account).remove(uploadPath);
+            }
+        }
+        return hit;
+    }
+
+    /**
+     * The auto-requeue rule, deliberately narrow: only an EXPLICIT send failure backed
+     * by per-item flood evidence is retried automatically. An uncertain outcome (lost
+     * ack - the message may still land) is NEVER auto-retried: a duplicate is worse
+     * than a stall. sendResult mirrors AyuSequentialUtils: 1 confirmed, 0 uncertain,
+     * -1 failed.
+     */
+    public static boolean shouldRequeueAfterFlood(int sendResult, boolean itemFloodRejected) {
+        return sendResult == -1 && itemFloodRejected;
     }
 
     public static boolean isActive(int account) {

@@ -860,11 +860,12 @@ public class LockedTransferRunner {
                 activeItemPct = -1;
                 activeItemDownloading = false;
                 activeItemGroupInfo = "";
-                // v4.66: a flood-rejected item was never sent (the server refused it during a
-                // known rate limit), so it goes straight back to pending - no fail streak burn,
-                // no dupe risk, and the queue sends it in order once the wait expires.
-                boolean floodRequeued = !sent && result != com.radolyn.ayugram.utils.seq.AyuSequentialUtils.SEND_UNCERTAIN
-                        && FloodWaitTracker.isActive(job.account);
+                // v4.66: auto-requeue ONLY with per-item flood evidence - the server refused
+                // THIS item's exact message id or upload file with a rate limit, so it was
+                // provably never sent (no dupe risk) and goes straight back to pending, in
+                // order, no fail-streak burn. An unrelated account flood or a generic failure
+                // never qualifies; an uncertain outcome is never auto-retried.
+                boolean floodRequeued = FloodWaitTracker.shouldRequeueAfterFlood(result, forward != null && forward.lastItemFloodRejected);
                 if (result == com.radolyn.ayugram.utils.seq.AyuSequentialUtils.SEND_UNCERTAIN) {
                     job.markUncertain(m.getId());
                     stoppedOnUncertain = true;

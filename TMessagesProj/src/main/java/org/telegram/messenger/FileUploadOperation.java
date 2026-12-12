@@ -669,10 +669,11 @@ public class FileUploadOperation {
                     startUploadRequest();
                 }
             } else {
-                // v4.66: note Telegram's rate limit before failing - the transfer runner
-                // waits it out and retries instead of burning the queue into timeouts.
+                // v4.66: record WHICH file the server rate-limit-rejected (plus the shared
+                // timer), so the transfer runner waits it out and retries exactly that item
+                // instead of burning the queue into timeouts.
                 if (error != null && error.text != null) {
-                    com.radolyn.ayugram.transfer.FloodWaitTracker.note(currentAccount, error.text, "upload part");
+                    com.radolyn.ayugram.transfer.FloodWaitTracker.noteRejectedPath(currentAccount, uploadingFilePath, error.text);
                 }
                 state = 4;
                 delegate.didFailedUploadingFile(FileUploadOperation.this);

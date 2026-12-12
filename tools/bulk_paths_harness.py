@@ -921,19 +921,31 @@ def test_v456_static():
     ayu4 = open("TMessagesProj/src/main/java/com/radolyn/ayugram/AyuForward.java", encoding="utf-8").read()
     act4 = open("TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/LockedTransfersActivity.java", encoding="utf-8").read()
     assert "FLOOD_WAIT_" in tracker and "SLOWMODE_WAIT_" in tracker and "describe" in tracker
+    assert "noteRejectedMessage" in tracker and "noteRejectedPath" in tracker
+    assert "consumeRejected" in tracker and "shouldRequeueAfterFlood" in tracker
     assert "FloodWaitTracker.remainingMs(currentAccount)" in sw2
     assert "FloodWaitTracker.isActive(currentAccount)" in waiter3
-    assert 'FloodWaitTracker.note(currentAccount, error.text, "upload part")' in upo
-    assert 'FloodWaitTracker.note(currentAccount, error.text, "message send")' in smh
+    assert "FloodWaitTracker.noteRejectedPath(currentAccount, uploadingFilePath, error.text)" in upo
+    assert "FloodWaitTracker.noteRejectedMessage(currentAccount, newMsgObj.id, error.text)" in smh
     assert "FloodWaitTracker.isActive(job.account)" in runner4 and "startFloodTicker();" in runner4
     assert "FloodWaitTracker.note(job.account, reason" in runner4
-    assert "floodRequeued" in runner4 and "job.requeueFlood(m.getId());" in runner4
+    assert "FloodWaitTracker.shouldRequeueAfterFlood(result" in runner4
+    assert "job.requeueFlood(m.getId());" in runner4
     job3 = open("TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/LockedTransferJob.java", encoding="utf-8").read()
     assert "public void requeueFlood(int messageId)" in job3
+    seq3 = open("TMessagesProj/src/main/java/com/radolyn/ayugram/utils/seq/AyuSequentialUtils.java", encoding="utf-8").read()
+    assert "receipt.localId = messageWaiter.sendingId;" in seq3
+    assert "lastItemFloodRejected" in ayu4 and "consumeRejected(currentAccount, receipt.localId" in ayu4
     assert "FloodWaitTracker.isActive(currentAccount) && !stopRequested && !disposed" in ayu4
     assert "FloodWaitTracker.describe(j.account)" in act4
+    test4 = open("TMessagesProj/src/test/java/org/telegram/ui/FloodWaitTrackerTest.java", encoding="utf-8").read()
+    assert "unrelatedAccountFloodDoesNotRequeueGenericFailure" in test4
+    assert "lostAckUncertainIsNeverAutoRetried" in test4
+    assert "evidenceIsConsumedOnce" in test4
+    wf = open(".github/workflows/roidgram-build.yml", encoding="utf-8").read()
+    assert "--tests 'org.telegram.ui.FloodWaitTrackerTest'" in wf
 
-    print("v4.66 static: 11/11")
+    print("v4.66 static: 16/16")
 
 
 test_v456_static()

@@ -9505,11 +9505,11 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                             }
                         }
                     } else {
-                        // v4.66: surface Telegram rate limits to the shared tracker, so locked
-                        // transfers pause for the exact duration instead of failing item after
-                        // item and running into ack timeouts. Vendor error handling is unchanged.
+                        // v4.66: record WHICH message the server rate-limit-rejected (plus the
+                        // shared timer), so locked transfers retry exactly that item after the
+                        // wait - an unrelated account flood never justifies a retry.
                         if (error != null && error.text != null) {
-                            com.radolyn.ayugram.transfer.FloodWaitTracker.note(currentAccount, error.text, "message send");
+                            com.radolyn.ayugram.transfer.FloodWaitTracker.noteRejectedMessage(currentAccount, newMsgObj.id, error.text);
                         }
                         AlertsCreator.processError(currentAccount, error, null, req);
                         isSentError = true;

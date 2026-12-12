@@ -196,6 +196,11 @@ public abstract class AyuSequentialUtils {
         if (aborted.get()) {
             return SEND_UNCERTAIN;
         }
+        // v4.66: the bound local sending id is needed for per-item flood evidence
+        // matching whatever the outcome - not only on confirmation.
+        if (receipt != null && messageWaiter != null) {
+            receipt.localId = messageWaiter.sendingId;
+        }
         int result = SEND_CONFIRMED;
         if (uploadWaiter != null && uploadWaiter.hasFailed()) {
             result = uploadWaiter.isTimedOut() ? SEND_UNCERTAIN : SEND_FAILED;
