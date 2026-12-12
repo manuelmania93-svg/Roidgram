@@ -154,6 +154,14 @@ public class LockedTransferJob {
     }
 
     /** Definitive rejection before anything was sent (e.g. FLOOD_WAIT): in-flight items go back to pending. */
+    /** v4.66: flood-rejected items were never sent - straight back to pending, order kept. */
+    public void requeueFlood(int messageId) {
+        int i = indexOf(messageId);
+        if (i >= 0 && states[i] == INFLIGHT) {
+            states[i] = PENDING;
+        }
+    }
+
     public int requeueInflight() {
         int n = 0;
         for (int i = 0; i < states.length; i++) {

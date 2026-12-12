@@ -860,16 +860,23 @@ public class LockedTransferRunner {
                 activeItemPct = -1;
                 activeItemDownloading = false;
                 activeItemGroupInfo = "";
+                // v4.66: a flood-rejected item was never sent (the server refused it during a
+                // known rate limit), so it goes straight back to pending - no fail streak burn,
+                // no dupe risk, and the queue sends it in order once the wait expires.
+                boolean floodRequeued = !sent && result != com.radolyn.ayugram.utils.seq.AyuSequentialUtils.SEND_UNCERTAIN
+                        && FloodWaitTracker.isActive(job.account);
                 if (result == com.radolyn.ayugram.utils.seq.AyuSequentialUtils.SEND_UNCERTAIN) {
                     job.markUncertain(m.getId());
                     stoppedOnUncertain = true;
+                } else if (floodRequeued) {
+                    job.requeueFlood(m.getId());
                 } else {
                     job.markDone(m.getId(), sent);
                 }
                 if (sent) {
                     failStreak = 0;
                     autoResumeRetries = 0;
-                } else if (result != com.radolyn.ayugram.utils.seq.AyuSequentialUtils.SEND_UNCERTAIN) {
+                } else if (result != com.radolyn.ayugram.utils.seq.AyuSequentialUtils.SEND_UNCERTAIN && !floodRequeued) {
                     failStreak++;
                 }
                 LockedTransferStore.changed();
@@ -896,6 +903,19 @@ public class LockedTransferRunner {
             }
             if (failStreak >= MAX_FAIL_STREAK) {
                 autoResumeBatch(job, MAX_FAIL_STREAK + " items in a row could not be sent");
+                return;
+            }
+            // v4.66: rate-limit gate - never dispatch into a known Telegram FLOOD_WAIT.
+            // The job waits out the exact duration and continues in order; the fail streak
+            // and the ack windows stay untouched because nothing fails while we wait.
+            if (FloodWaitTracker.isActive(job.account)) {
+                long waitMs = FloodWaitTracker.remainingMs(job.account);
+                startFloodTicker();
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (current == job) {
+                        step();
+                    }
+                }, waitMs + 1000);
                 return;
             }
             int first = job.nextPendingIndex(0);
@@ -1200,7 +1220,16 @@ public class LockedTransferRunner {
             }
             int n = digits.length() > 0 ? Utilities.parseInt(digits.toString()) : 0;
             delaySec = Math.max(1, n) + 1;
+            // v4.66: tell the shared tracker too, so the card and the send waiters see it.
+            FloodWaitTracker.note(job.account, reason, "forward");
+            startFloodTicker();
             why = "Telegram asked to wait " + delaySec + " s";
+        } else if (FloodWaitTracker.isActive(job.account)) {
+            // v4.66: the failure reason is generic, but a rate limit is known-active (e.g. an
+            // upload part was rejected): wait out the flood instead of a blind 15 s backoff.
+            delaySec = FloodWaitTracker.remainingSeconds(job.account) + 1;
+            startFloodTicker();
+            why = "Telegram rate limit";
         } else {
             delaySec = Math.min(240, 15 << Math.min(autoResumeRetries - 1, 4));
             why = "Connection problem or timeout";
@@ -1221,6 +1250,31 @@ public class LockedTransferRunner {
                 step();
             }
         }, delaySec * 1000L);
+    }
+
+    // v4.66: while a known rate limit is active the card shows the remaining time,
+    // refreshed every second. Stops itself when the flood expires or the job ends.
+    private static boolean floodTickerOn;
+    private static final Runnable floodTicker = new Runnable() {
+        @Override
+        public void run() {
+            LockedTransferJob job = current;
+            if (job == null || !FloodWaitTracker.isActive(job.account)) {
+                floodTickerOn = false;
+                return;
+            }
+            status = FloodWaitTracker.describe(job.account);
+            changed();
+            AndroidUtilities.runOnUIThread(this, 1000);
+        }
+    };
+
+    private static void startFloodTicker() {
+        if (floodTickerOn) {
+            return;
+        }
+        floodTickerOn = true;
+        AndroidUtilities.runOnUIThread(floodTicker);
     }
 
     private static android.os.PowerManager.WakeLock wakeLock;

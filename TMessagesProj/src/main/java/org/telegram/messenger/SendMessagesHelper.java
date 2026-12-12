@@ -9505,6 +9505,12 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                             }
                         }
                     } else {
+                        // v4.66: surface Telegram rate limits to the shared tracker, so locked
+                        // transfers pause for the exact duration instead of failing item after
+                        // item and running into ack timeouts. Vendor error handling is unchanged.
+                        if (error != null && error.text != null) {
+                            com.radolyn.ayugram.transfer.FloodWaitTracker.note(currentAccount, error.text, "message send");
+                        }
                         AlertsCreator.processError(currentAccount, error, null, req);
                         isSentError = true;
                     }

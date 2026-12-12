@@ -911,5 +911,29 @@ def test_v456_static():
 
     print("v4.65b static: 4/4")
 
+    # v4.66: rate-limit mechanic - detect, display, stagger, auto-continue in order.
+    tracker = open("TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/FloodWaitTracker.java", encoding="utf-8").read()
+    sw2 = open("TMessagesProj/src/main/java/com/radolyn/ayugram/utils/seq/SyncWaiter.java", encoding="utf-8").read()
+    waiter3 = open("TMessagesProj/src/main/java/com/radolyn/ayugram/utils/seq/DummyMessageWaiter.java", encoding="utf-8").read()
+    upo = open("TMessagesProj/src/main/java/org/telegram/messenger/FileUploadOperation.java", encoding="utf-8").read()
+    smh = open("TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java", encoding="utf-8").read()
+    runner4 = open("TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/LockedTransferRunner.java", encoding="utf-8").read()
+    ayu4 = open("TMessagesProj/src/main/java/com/radolyn/ayugram/AyuForward.java", encoding="utf-8").read()
+    act4 = open("TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/LockedTransfersActivity.java", encoding="utf-8").read()
+    assert "FLOOD_WAIT_" in tracker and "SLOWMODE_WAIT_" in tracker and "describe" in tracker
+    assert "FloodWaitTracker.remainingMs(currentAccount)" in sw2
+    assert "FloodWaitTracker.isActive(currentAccount)" in waiter3
+    assert 'FloodWaitTracker.note(currentAccount, error.text, "upload part")' in upo
+    assert 'FloodWaitTracker.note(currentAccount, error.text, "message send")' in smh
+    assert "FloodWaitTracker.isActive(job.account)" in runner4 and "startFloodTicker();" in runner4
+    assert "FloodWaitTracker.note(job.account, reason" in runner4
+    assert "floodRequeued" in runner4 and "job.requeueFlood(m.getId());" in runner4
+    job3 = open("TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/LockedTransferJob.java", encoding="utf-8").read()
+    assert "public void requeueFlood(int messageId)" in job3
+    assert "FloodWaitTracker.isActive(currentAccount) && !stopRequested && !disposed" in ayu4
+    assert "FloodWaitTracker.describe(j.account)" in act4
+
+    print("v4.66 static: 11/11")
+
 
 test_v456_static()

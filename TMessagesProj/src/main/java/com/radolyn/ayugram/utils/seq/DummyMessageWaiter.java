@@ -105,7 +105,16 @@ public class DummyMessageWaiter extends SyncWaiter {
         Thread watcher = new Thread(() -> {
             boolean observedNewPending = sendingId != 0;
             long start = System.currentTimeMillis();
-            while (!isReleased() && System.currentTimeMillis() - start < WATCHER_TIMEOUT_MS) {
+            while (!isReleased()) {
+                // v4.66: during a known Telegram rate limit the message can only be acked
+                // after the wait, so the window restarts when the flood expires instead of
+                // expiring into "uncertain" mid-flood.
+                if (com.radolyn.ayugram.transfer.FloodWaitTracker.isActive(currentAccount)) {
+                    start = System.currentTimeMillis();
+                }
+                if (System.currentTimeMillis() - start >= WATCHER_TIMEOUT_MS) {
+                    break;
+                }
                 try {
                     ArrayList<Integer> currentIds = sendMessagesHelper.getSendingMessageIds(dialogId);
                     if (sendingId != 0) {

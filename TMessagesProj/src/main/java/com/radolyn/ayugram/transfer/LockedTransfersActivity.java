@@ -659,6 +659,12 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
         } else if (j.lastError != null) {
             c.addView(text(j.lastError, false, true));
         }
+        // v4.66: known Telegram rate limit on this account - how long, and that the
+        // transfer continues automatically afterwards (order kept, nothing resent).
+        String floodLine = FloodWaitTracker.describe(j.account);
+        if (!floodLine.isEmpty() && j.hasPending()) {
+            c.addView(text(floodLine, false, true));
+        }
         // v4.62: per-item delivery verification - each confirmed file with its target-chat
         // message id and ack time. The count must match real arrivals; this is the proof.
         if (!j.sentReceipts.isEmpty()) {

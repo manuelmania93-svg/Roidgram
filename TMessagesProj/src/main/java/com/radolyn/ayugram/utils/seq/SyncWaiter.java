@@ -80,6 +80,13 @@ public abstract class SyncWaiter implements NotificationCenter.NotificationCente
         }
         boolean completed = false;
         while (!completed) {
+            // v4.66: a known Telegram rate limit must never expire the window into
+            // "uncertain" - the ack can only arrive after the flood, so wait it out
+            // (plus a 30 s grace for the send to land).
+            long floodMs = com.radolyn.ayugram.transfer.FloodWaitTracker.remainingMs(currentAccount);
+            if (floodMs > 0) {
+                deadline = Math.max(deadline, System.currentTimeMillis() + floodMs + 30000L);
+            }
             long remaining = deadline - System.currentTimeMillis();
             if (remaining <= 0) {
                 break;

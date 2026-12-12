@@ -423,6 +423,21 @@ public class AyuForward {
                 if (!ensureTaskCanProceed(taskId, onComplete)) {
                     return;
                 }
+                // v4.66: rate-limit gate - a known FLOOD_WAIT pauses dispatch instead of
+                // failing every remaining item one by one. Waits the exact duration, then
+                // continues in order. Pause/Cancel still interrupts the wait.
+                while (com.radolyn.ayugram.transfer.FloodWaitTracker.isActive(currentAccount) && !stopRequested && !disposed) {
+                    updateForwardingState("Telegram rate limit - " + com.radolyn.ayugram.transfer.FloodWaitTracker.remainingSeconds(currentAccount) + " s left, continuing automatically...");
+                    try {
+                        Thread.sleep(1000);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+                if (!ensureTaskCanProceed(taskId, onComplete)) {
+                    return;
+                }
                 MessageObject messageObject = messages.get(i);
                 if (messageObject == null || messageObject.messageOwner == null) {
                     onMessageSkipped();
