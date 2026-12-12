@@ -1144,7 +1144,7 @@ public class AyuForward {
         String effectiveUploadPath = !TextUtils.isEmpty(uploadTrackingPath) ? uploadTrackingPath : params.path;
         AyuSequentialUtils.SendReceipt receipt = new AyuSequentialUtils.SendReceipt();
         int res = AyuSequentialUtils.dispatchSendSync(currentAccount, targetDialogId, effectiveUploadPath, waitForMessage, waitForUpload && !TextUtils.isEmpty(effectiveUploadPath), () ->
-                SendMessagesHelper.getInstance(currentAccount).sendMessage(params), receipt);
+                SendMessagesHelper.getInstance(currentAccount).sendMessage(params), receipt, () -> stopRequested || disposed);
         if (res == AyuSequentialUtils.SEND_CONFIRMED) {
             lastReceipt = receipt;
         }

@@ -120,6 +120,16 @@ public abstract class AyuSequentialUtils {
     }
 
     public static int dispatchSendSync(int currentAccount, long targetDialogId, String uploadPath, boolean waitForMessage, boolean waitForUpload, DispatchAction action, SendReceipt receipt) {
+        return dispatchSendSync(currentAccount, targetDialogId, uploadPath, waitForMessage, waitForUpload, action, receipt, null);
+    }
+
+    /**
+     * v4.65: abort-aware overload. When abort flips (Pause/Cancel/stop), the in-flight file
+     * upload is cancelled and both waiters release immediately. An aborted send reports
+     * SEND_UNCERTAIN - never CONFIRMED (the message may still land from the outbox) and
+     * never FAILED (nothing was proven lost).
+     */
+    public static int dispatchSendSync(int currentAccount, long targetDialogId, String uploadPath, boolean waitForMessage, boolean waitForUpload, DispatchAction action, SendReceipt receipt, java.util.function.BooleanSupplier abort) {
         DummyMessageWaiter messageWaiter = waitForMessage ? new DummyMessageWaiter(currentAccount) : null;
         DummyFileUploadWaiter uploadWaiter = waitForUpload && !TextUtils.isEmpty(uploadPath) ? new DummyFileUploadWaiter(currentAccount, uploadPath) : null;
         long dialogId = 0L;
@@ -136,6 +146,44 @@ public abstract class AyuSequentialUtils {
 
         AndroidUtilities.runOnUIThread(action::dispatch);
 
+        final java.util.concurrent.atomic.AtomicBoolean aborted = new java.util.concurrent.atomic.AtomicBoolean(false);
+        if (abort != null) {
+            final DummyMessageWaiter mw = messageWaiter;
+            final DummyFileUploadWaiter uw = uploadWaiter;
+            Thread watchdog = new Thread(() -> {
+                while (true) {
+                    boolean upDone = uw == null || uw.isReleased();
+                    boolean msgDone = mw == null || mw.isReleased();
+                    if (upDone && msgDone) {
+                        return;
+                    }
+                    try {
+                        Thread.sleep(400);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    if (abort.getAsBoolean()) {
+                        aborted.set(true);
+                        if (!TextUtils.isEmpty(uploadPath)) {
+                            try {
+                                org.telegram.messenger.FileLoader.getInstance(currentAccount).cancelFileUpload(uploadPath, false);
+                            } catch (Throwable ignore) {
+                            }
+                        }
+                        if (uw != null) {
+                            uw.abortNow();
+                        }
+                        if (mw != null) {
+                            mw.abortNow();
+                        }
+                        return;
+                    }
+                }
+            }, "AyuSendAbort");
+            watchdog.setDaemon(true);
+            watchdog.start();
+        }
+
         if (messageWaiter != null) {
             messageWaiter.trySetSendingId(dialogId, existingSendingIds);
         }
@@ -144,6 +192,9 @@ public abstract class AyuSequentialUtils {
                 uploadWaiter.setMessageId(messageWaiter.sendingId);
             }
             uploadWaiter.await();
+        }
+        if (aborted.get()) {
+            return SEND_UNCERTAIN;
         }
         int result = SEND_CONFIRMED;
         if (uploadWaiter != null && uploadWaiter.hasFailed()) {

@@ -633,6 +633,11 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
             if (label != null && !label.isEmpty()) {
                 c.addView(text("Current: " + label, false, false));
             }
+            // v4.65: which album item is in flight + where the job stands overall.
+            String grp = LockedTransferRunner.getActiveItemGroupInfo();
+            int doneNow = j.count(LockedTransferJob.SENT) + 1;
+            String posLine = (grp != null && !grp.isEmpty() ? grp + "  ·  " : "") + "item " + Math.min(doneNow, total) + " of " + total + "  ·  " + j.count(LockedTransferJob.PENDING) + " left in queue";
+            c.addView(text(posLine, false, false));
             int pct = LockedTransferRunner.getProgressPct();
             String phase = LockedTransferRunner.getProgressPhase();
             if (phase != null && !phase.isEmpty()) {
@@ -686,13 +691,8 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
             }));
         } else {
             if (j.hasPending()) {
-                row.addView(button("Resume", v -> {
-                    if (LockedTransferRunner.isRunning()) {
-                        android.widget.Toast.makeText(ctx, "Another transfer is running. Pause it first; this one starts after it finishes.", android.widget.Toast.LENGTH_LONG).show();
-                        return;
-                    }
-                    LockedTransferRunner.start(j, null);
-                }));
+                // v4.65: every card continues on its own - tap queues it behind the running one.
+                row.addView(button("Resume", v -> LockedTransferRunner.start(j, null)));
             }
             if (j.count(LockedTransferJob.FAILED) > 0) {
                 row.addView(button("Retry failed", v -> {
@@ -712,8 +712,13 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
                     b.setMessage("They may already be in the target chat. Resending can create duplicates there. Check the target chat first if you are unsure.");
                     b.setPositiveButton("Resend anyway", (d, w) -> {
                         j.requeue(LockedTransferJob.UNCERTAIN);
+                        j.lastError = null;
                         LockedTransferStore.changed();
                         rebuild();
+                        // Continue right away, in order: the requeued item is the first pending.
+                        if (!LockedTransferRunner.isRunning()) {
+                            LockedTransferRunner.start(j, null);
+                        }
                     });
                     b.setNegativeButton("Cancel", null);
                     showDialog(b.create());

@@ -664,7 +664,7 @@ def test_v452b_static():
     assert 'autoResumeBatch(job,' in r
 
     # batch failure routes to auto-resume unless the user stopped it
-    assert 'finish("Paused.");\n                    } else {\n                        autoResumeBatch(job, reason);' in r
+    assert 'finish("Paused.");' in r and '} else if (stoppedOnUncertain) {' in r and 'autoResumeBatch(job, reason);' in r
     assert 'autoResumeBatch(job, MAX_FAIL_STREAK + " items in a row could not be sent");' in r
 
     # FLOOD_WAIT duration honored; other failures back off
@@ -898,6 +898,18 @@ def test_v456_static():
     assert runner3.count("stoppedOnUncertain = false;") >= 1
 
     print("v4.65 static: 3/3")
+
+    # v4.65b: cancel/abort plumbing + album position display.
+    seq2 = open("TMessagesProj/src/main/java/com/radolyn/ayugram/utils/seq/AyuSequentialUtils.java", encoding="utf-8").read()
+    sw = open("TMessagesProj/src/main/java/com/radolyn/ayugram/utils/seq/SyncWaiter.java", encoding="utf-8").read()
+    ayu3 = open("TMessagesProj/src/main/java/com/radolyn/ayugram/AyuForward.java", encoding="utf-8").read()
+    act3 = open("TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/LockedTransfersActivity.java", encoding="utf-8").read()
+    assert "cancelFileUpload(uploadPath, false)" in seq2 and "return SEND_UNCERTAIN;" in seq2
+    assert "abortNow" in sw
+    assert "() -> stopRequested || disposed" in ayu3
+    assert "getActiveItemGroupInfo" in act3 and "left in queue" in act3
+
+    print("v4.65b static: 4/4")
 
 
 test_v456_static()

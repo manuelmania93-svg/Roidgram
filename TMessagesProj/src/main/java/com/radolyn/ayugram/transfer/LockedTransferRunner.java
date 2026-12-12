@@ -111,6 +111,9 @@ public class LockedTransferRunner {
     private static volatile String uploadLabel = "";
     /** Item the running forward is working on; used to persist per-part send states. */
     private static volatile int activeItemId;
+    /** v4.65: "Album item 3/10" while the active item belongs to a media group, else "". */
+    private static volatile String activeItemGroupInfo = "";
+    public static String getActiveItemGroupInfo() { return activeItemGroupInfo; }
     // v4.55: what the job card shows for the item in flight right now
     private static volatile String activeItemLabel = "";
     private static volatile int activeItemPct = -1;
@@ -804,6 +807,25 @@ public class LockedTransferRunner {
                     forward.lastReceipt = null;
                 }
                 activeItemId = m.getId();
+                // v4.65: album position of this item (albums are always batched whole, so the
+                // whole group is in the cache right now).
+                long g = m.getGroupId();
+                if (g != 0) {
+                    int total = 0, pos = 0;
+                    int idx = job.indexOf(m.getId());
+                    for (int i = 0; i < job.ids.size(); i++) {
+                        MessageObject om = cache.get(job.ids.get(i));
+                        if (om != null && om.getGroupId() == g) {
+                            total++;
+                            if (i <= idx) {
+                                pos++;
+                            }
+                        }
+                    }
+                    activeItemGroupInfo = total > 0 ? "Album item " + pos + "/" + total : "";
+                } else {
+                    activeItemGroupInfo = "";
+                }
                 String lbl = job.labels.get(m.getId());
                 activeItemLabel = lbl != null ? lbl : labelFor(m);
                 activeItemPct = -1;
@@ -837,6 +859,7 @@ public class LockedTransferRunner {
                 activeItemLabel = "";
                 activeItemPct = -1;
                 activeItemDownloading = false;
+                activeItemGroupInfo = "";
                 if (result == com.radolyn.ayugram.utils.seq.AyuSequentialUtils.SEND_UNCERTAIN) {
                     job.markUncertain(m.getId());
                     stoppedOnUncertain = true;
@@ -1244,6 +1267,7 @@ public class LockedTransferRunner {
         activeItemLabel = "";
         activeItemPct = -1;
         activeItemDownloading = false;
+        activeItemGroupInfo = "";
         status = error == null ? "Done." : error;
         if (error != null) {
             final String shown = "Locked transfer stopped: " + error;

@@ -44,6 +44,11 @@ public abstract class SyncWaiter implements NotificationCenter.NotificationCente
         release();
     }
 
+    /** v4.65: external abort (Pause/Cancel) - releases the latch; callers must check their own abort flag. */
+    public final void abortNow() {
+        release();
+    }
+
     protected final void release() {
         if (!released.compareAndSet(false, true)) {
             return;
