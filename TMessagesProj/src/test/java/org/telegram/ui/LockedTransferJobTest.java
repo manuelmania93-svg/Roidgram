@@ -69,4 +69,51 @@ public class LockedTransferJobTest {
         assertEquals(Arrays.asList(1, 2, 3), j.nextBatch(g, 10));
         assertEquals(Arrays.asList(1, 2), j.nextBatch(g, 2));
     }
+
+    // v4.67: duplicate protection + missing honesty.
+
+    @Test
+    public void requeueForVerifyFlagsUncertainOnly() {
+        LockedTransferJob j = job(3);
+        j.markInflight(100); j.markDone(100, true);   // SENT: untouched
+        j.markInflight(101); j.settleInflight();      // UNCERTAIN
+        // 102 stays PENDING
+        assertEquals(1, j.requeueForVerify());
+        assertEquals(LockedTransferJob.SENT, j.states[0]);
+        assertEquals(LockedTransferJob.PENDING, j.states[1]);
+        assertTrue(j.verifyIds.contains(101));
+        assertFalse(j.verifyIds.contains(100));
+        assertFalse(j.verifyIds.contains(102));
+    }
+
+    @Test
+    public void adoptVerifiedMarksSentWithReceiptAndClearsFlag() {
+        LockedTransferJob j = job(2);
+        j.markInflight(100); j.settleInflight();
+        j.requeueForVerify();
+        j.adoptVerified(100, 424242, "(verified in target)");
+        assertEquals(LockedTransferJob.SENT, j.states[0]);
+        assertFalse(j.verifyIds.contains(100));
+        String receipt = j.sentReceipts.get(100);
+        assertTrue(receipt != null && receipt.contains("#424242") && receipt.contains("(verified in target)"));
+    }
+
+    @Test
+    public void adoptVerifiedDoesNotTouchNonPending() {
+        LockedTransferJob j = job(2);
+        j.markInflight(100); j.markDone(100, true);
+        j.adoptVerified(100, 1, "x");
+        assertEquals(LockedTransferJob.SENT, j.states[0]);
+        assertFalse(j.sentReceipts.containsKey(100)); // no fake receipt on an already-sent item
+    }
+
+    @Test
+    public void noteAttemptKeepsTheFirstTimestamp() throws Exception {
+        LockedTransferJob j = job(1);
+        j.noteAttempt(100);
+        long first = j.firstAttemptAt.get(100);
+        Thread.sleep(5);
+        j.noteAttempt(100);
+        assertEquals(first, (long) j.firstAttemptAt.get(100));
+    }
 }

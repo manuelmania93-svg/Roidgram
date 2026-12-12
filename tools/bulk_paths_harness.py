@@ -947,5 +947,26 @@ def test_v456_static():
 
     print("v4.66 static: 16/16")
 
+    # v4.67: mass-missing guard + verify-before-resend (duplicate protection) + attempt ledger.
+    job5 = open("TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/LockedTransferJob.java", encoding="utf-8").read()
+    store5 = open("TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/LockedTransferStore.java", encoding="utf-8").read()
+    runner5 = open("TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/LockedTransferRunner.java", encoding="utf-8").read()
+    act5 = open("TMessagesProj/src/main/java/com/radolyn/ayugram/transfer/LockedTransfersActivity.java", encoding="utf-8").read()
+    test5 = open("TMessagesProj/src/test/java/org/telegram/ui/LockedTransferJobTest.java", encoding="utf-8").read()
+    assert "requeueForVerify" in job5 and "adoptVerified" in job5 and "noteAttempt" in job5
+    assert "missingGuardHold" in job5 and "missingMarked" in job5
+    assert '"verifyIds"' in store5 and '"attempts"' in store5 and '"missingHold"' in store5
+    assert "missing.size() > 5 && missing.size() * 5 > want.size()" in runner5
+    assert "verifyBeforeSend(job);" in runner5 and "countTargetMatches" in runner5
+    assert "collectTargetMedia(job.targetDialogId, job.threadId" in runner5
+    assert "job.noteAttempt(m.getId());" in runner5
+    assert "job.states[i] == LockedTransferJob.UNCERTAIN" in runner5  # generalized strict-order block
+    assert "j.requeueForVerify();" in act5 and "Skip missing" in act5
+    assert "Missing in source: " in act5 and "j.verifyHold" in act5
+    assert "requeueForVerifyFlagsUncertainOnly" in test5 and "adoptVerifiedMarksSentWithReceiptAndClearsFlag" in test5
+    assert "noteAttemptKeepsTheFirstTimestamp" in test5
+
+    print("v4.67 static: 11/11")
+
 
 test_v456_static()

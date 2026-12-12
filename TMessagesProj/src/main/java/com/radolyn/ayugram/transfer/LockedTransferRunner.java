@@ -834,6 +834,7 @@ public class LockedTransferRunner {
                     progressPhase = "Preparing";
                 }
                 job.markInflight(m.getId());
+                job.noteAttempt(m.getId());
                 LockedTransferStore.changed();
                 changed();
             }
@@ -887,6 +888,156 @@ public class LockedTransferRunner {
         step();
     }
 
+    /**
+     * v4.67: verify-before-resend. Items requeued from "uncertain" may already sit in the
+     * target chat (their ack was lost, not their upload). The target topic is scanned for
+     * copies posted after the item's first attempt; matching items are adopted as SENT with
+     * a receipt and never resent, items provably absent are cleared to send, and items we
+     * cannot fingerprint (photo/text) are HELD as uncertain - rather one too few than one
+     * duplicate. The first held item stops the job in place (strict order kept).
+     */
+    private static void verifyBeforeSend(final LockedTransferJob job) {
+        final ArrayList<Integer> toVerify = new ArrayList<>();
+        for (int i = 0; i < job.ids.size(); i++) {
+            if (job.states[i] == LockedTransferJob.PENDING && job.verifyIds.contains(job.ids.get(i))) {
+                toVerify.add(job.ids.get(i));
+            }
+        }
+        if (toVerify.isEmpty()) {
+            step();
+            return;
+        }
+        status = "Checking the target chat for copies first (duplicate protection)...";
+        progressPhase = "Verifying";
+        progressPct = -1;
+        changed();
+        fetch(job.account, job.sourceDialogId, job.sourceHash, toVerify, (list, err) -> {
+            if (current != job) {
+                return;
+            }
+            if (err != null) {
+                finish("Could not reload the uncertain items from the source (" + err + "). Nothing was resent.");
+                return;
+            }
+            for (MessageObject m : list) {
+                cache.put(m.getId(), m);
+            }
+            final ArrayList<TLRPC.Message> found = new ArrayList<>();
+            org.telegram.messenger.SendMessagesHelper.getInstance(job.account).collectTargetMedia(job.targetDialogId, job.threadId, new org.telegram.messenger.SendMessagesHelper.BulkForwardDedupe(), found, ok -> {
+                if (current != job) {
+                    return;
+                }
+                if (!Boolean.TRUE.equals(ok)) {
+                    // Scan failed: conservative - nothing is resent without the check.
+                    finish("Could not check the target chat for copies (scan failed). Nothing was resent - tap Resume to try again.");
+                    return;
+                }
+                boolean clearedAny = false;
+                boolean held = false;
+                String heldLabel = "";
+                for (int id : toVerify) {
+                    if (held) {
+                        // strict order: items after a held one keep their verify flag and wait
+                        break;
+                    }
+                    MessageObject src = cache.get(id);
+                    if (src == null) {
+                        // Source message itself is gone - nothing to send or verify; leave it
+                        // for the missing guard on the next pass.
+                        job.verifyIds.remove(id);
+                        continue;
+                    }
+                    long since = job.createdAt;
+                    Long fa = job.firstAttemptAt.get(id);
+                    if (fa != null && fa > 0) {
+                        since = fa;
+                    }
+                    int[] match = countTargetMatches(found, src, (int) (since / 1000L) - 120);
+                    if (match[0] == 1) {
+                        job.adoptVerified(id, match[1], "(verified in target)");
+                    } else if (match[0] > 1) {
+                        // Ambiguous: adopt the earliest copy - rather one too few than one duplicate.
+                        job.adoptVerified(id, match[1], "(assumed present - " + match[0] + " matches, check)");
+                    } else if (match[0] == 0) {
+                        job.verifyIds.remove(id); // provably absent: cleared to send
+                        clearedAny = true;
+                    } else {
+                        held = true;
+                        job.verifyHold = true;
+                        String lbl = job.labels.get(id);
+                        heldLabel = lbl != null ? lbl : "#" + id;
+                        job.verifyIds.remove(id);
+                        int idx = job.indexOf(id);
+                        if (idx >= 0 && job.states[idx] == LockedTransferJob.PENDING) {
+                            job.states[idx] = LockedTransferJob.UNCERTAIN;
+                        }
+                    }
+                }
+                progressPhase = "";
+                progressPct = -1;
+                LockedTransferStore.changed();
+                if (held && !clearedAny) {
+                    finish("Duplicate check: " + heldLabel + " cannot be verified automatically (photo or text). It stays held - check the target chat, then Remove the job or Resend uncertain to check again. Nothing was resent.");
+                    return;
+                }
+                step();
+            });
+        });
+    }
+
+    /**
+     * Counts copies of a source item in the scanned target messages, newest window first.
+     * Returns {matches, earliestMessageId}, or {-1, 0} when the item has no reliable
+     * fingerprint (photos and text are re-encoded/re-typed on upload, so a copy cannot be
+     * proven). Documents match on: size+name, size+duration, or name+duration (the target
+     * copy may be compressed, so size alone is not required).
+     */
+    private static int[] countTargetMatches(ArrayList<TLRPC.Message> found, MessageObject src, int sinceSec) {
+        if (src.messageOwner == null || src.messageOwner.media == null || src.messageOwner.media.document == null) {
+            return new int[]{-1, 0};
+        }
+        TLRPC.Document sd = src.messageOwner.media.document;
+        String sName = null;
+        int sDur = 0;
+        for (TLRPC.DocumentAttribute a : sd.attributes) {
+            if (a instanceof TLRPC.TL_documentAttributeFilename) {
+                sName = a.file_name;
+            } else if (a instanceof TLRPC.TL_documentAttributeVideo) {
+                sDur = a.duration;
+            }
+        }
+        if (sName == null && sd.size <= 0 && sDur <= 0) {
+            return new int[]{-1, 0};
+        }
+        int count = 0;
+        int earliest = 0;
+        for (TLRPC.Message m : found) {
+            if (m == null || m.date < sinceSec || m.media == null || m.media.document == null) {
+                continue;
+            }
+            TLRPC.Document td = m.media.document;
+            String tName = null;
+            int tDur = 0;
+            for (TLRPC.DocumentAttribute a : td.attributes) {
+                if (a instanceof TLRPC.TL_documentAttributeFilename) {
+                    tName = a.file_name;
+                } else if (a instanceof TLRPC.TL_documentAttributeVideo) {
+                    tDur = a.duration;
+                }
+            }
+            boolean nameEq = sName != null && sName.equals(tName);
+            boolean sizeEq = sd.size > 0 && sd.size == td.size;
+            boolean durEq = sDur > 0 && sDur == tDur;
+            if ((sizeEq && (nameEq || durEq)) || (nameEq && durEq)) {
+                count++;
+                if (earliest == 0 || m.id < earliest) {
+                    earliest = m.id;
+                }
+            }
+        }
+        return new int[]{count, earliest};
+    }
+
     private static void step() {
         AndroidUtilities.runOnUIThread(() -> {
             LockedTransferJob job = current;
@@ -924,6 +1075,15 @@ public class LockedTransferRunner {
                 finish(null);
                 return;
             }
+            // v4.67 strict order, generalized: an unresolved uncertain item ANYWHERE before the
+            // next pending one blocks the queue - a held duplicate check, an app-restart layout,
+            // anything. Nothing after it sends until the user resolves it.
+            for (int i = 0; i < first; i++) {
+                if (job.states[i] == LockedTransferJob.UNCERTAIN) {
+                    finish("Stopped before an unconfirmed item - it may or may not have arrived. Check the target chat, then Resend uncertain: nothing was skipped, everything keeps its order.");
+                    return;
+                }
+            }
             if (!job.reupload) {
                 stepNativeForward(job);
                 return;
@@ -950,14 +1110,36 @@ public class LockedTransferRunner {
                         cache.put(m.getId(), m);
                         got.add(m.getId());
                     }
+                    // v4.67: mass-missing guard. A few gaps are normal (deleted posts) and are
+                    // marked missing honestly; a MASS of empty answers means the source lost
+                    // them (auto-delete, expired view-once) or the fetch glitched - either way
+                    // the user decides, never a silent 79x "failed".
+                    ArrayList<Integer> missing = new ArrayList<>();
                     for (int id : want) {
                         if (!got.contains(id)) {
-                            job.markMissing(id);
+                            missing.add(id);
                         }
+                    }
+                    if (missing.size() > 5 && missing.size() * 5 > want.size()) {
+                        job.missingGuardHold = true;
+                        job.missingIds.clear();
+                        job.missingIds.addAll(missing);
+                        finish(missing.size() + " of " + want.size() + " source messages came back empty from Telegram - deleted in the source chat, auto-delete, or expired view-once media? Check the source chat, then Resume to try again or Skip missing to continue without them. Nothing was marked failed.");
+                        return;
+                    }
+                    for (int id : missing) {
+                        job.markMissing(id);
+                        job.missingMarked++;
                     }
                     LockedTransferStore.changed();
                     step();
                 });
+                return;
+            }
+            // v4.67: duplicate protection - an item requeued from "uncertain" is verified
+            // against the target chat BEFORE anything is sent again.
+            if (job.verifyIds.contains(job.ids.get(first))) {
+                verifyBeforeSend(job);
                 return;
             }
             long[] groups = new long[job.ids.size()];

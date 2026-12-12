@@ -125,6 +125,32 @@ public class LockedTransferStore {
                 j.splitMsgId = o.optInt("splitMsg", 0);
                 j.splitParts = o.optInt("splitParts", 0);
                 j.splitStates = o.optString("splitStates", "");
+                // v4.67: duplicate protection + missing honesty; absent on older jobs.
+                j.missingMarked = o.optInt("missingMarked", 0);
+                j.missingGuardHold = o.optBoolean("missingHold", false);
+                j.verifyHold = o.optBoolean("verifyHold", false);
+                JSONArray mi = o.optJSONArray("missingIds");
+                if (mi != null) {
+                    for (int k = 0; k < mi.length(); k++) {
+                        j.missingIds.add(mi.getInt(k));
+                    }
+                }
+                JSONArray vi = o.optJSONArray("verifyIds");
+                if (vi != null) {
+                    for (int k = 0; k < vi.length(); k++) {
+                        j.verifyIds.add(vi.getInt(k));
+                    }
+                }
+                JSONObject at = o.optJSONObject("attempts");
+                if (at != null) {
+                    for (Iterator<String> it = at.keys(); it.hasNext();) {
+                        String k = it.next();
+                        try {
+                            j.firstAttemptAt.put(Integer.parseInt(k), at.optLong(k, 0));
+                        } catch (NumberFormatException ignore) {
+                        }
+                    }
+                }
                 if (j.settleInflight() > 0) {
                     settled = true;
                 }
@@ -175,6 +201,28 @@ public class LockedTransferStore {
                 }
                 o.put("ids", new JSONArray(j.ids));
                 o.put("states", new String(j.states));
+                if (j.missingMarked != 0) {
+                    o.put("missingMarked", j.missingMarked);
+                }
+                if (j.missingGuardHold) {
+                    o.put("missingHold", true);
+                }
+                if (j.verifyHold) {
+                    o.put("verifyHold", true);
+                }
+                if (!j.missingIds.isEmpty()) {
+                    o.put("missingIds", new JSONArray(j.missingIds));
+                }
+                if (!j.verifyIds.isEmpty()) {
+                    o.put("verifyIds", new JSONArray(new ArrayList<>(j.verifyIds)));
+                }
+                if (!j.firstAttemptAt.isEmpty()) {
+                    JSONObject at = new JSONObject();
+                    for (java.util.Map.Entry<Integer, Long> e : j.firstAttemptAt.entrySet()) {
+                        at.put(String.valueOf(e.getKey()), e.getValue());
+                    }
+                    o.put("attempts", at);
+                }
                 if (j.splitMsgId != 0) {
                     o.put("splitMsg", j.splitMsgId);
                     o.put("splitParts", j.splitParts);

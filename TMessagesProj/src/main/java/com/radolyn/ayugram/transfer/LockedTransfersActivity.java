@@ -682,6 +682,13 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
         if (u > 0) {
             c.addView(text("Uncertain items were being uploaded when the transfer stopped. They may or may not have arrived, so they are held and never resent automatically.", false, true));
         }
+        // v4.67: honest labels for source-missing items + duplicate-check state.
+        if (j.missingMarked > 0) {
+            c.addView(text("Missing in source: " + j.missingMarked + " - Telegram reported them as gone from the source chat (deleted, auto-delete or expired view-once).", false, false));
+        }
+        if (j.verifyHold) {
+            c.addView(text("Duplicate check held an item: it cannot be verified automatically (photo or text) and was NOT resent. Check the target chat manually.", false, true));
+        }
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.START);
@@ -715,13 +722,38 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
                 row.addView(button("Resend uncertain", v -> {
                     AlertDialog.Builder b = new AlertDialog.Builder(ctx);
                     b.setTitle("Resend " + u + " uncertain item(s)?");
-                    b.setMessage("They may already be in the target chat. Resending can create duplicates there. Check the target chat first if you are unsure.");
-                    b.setPositiveButton("Resend anyway", (d, w) -> {
-                        j.requeue(LockedTransferJob.UNCERTAIN);
+                    b.setMessage("Duplicate protection: the target chat is checked for copies first. What is already there is adopted as sent (never resent); only what is really missing is sent. Items that cannot be verified automatically (photos, text) stay held.");
+                    b.setPositiveButton("Check, then resend", (d, w) -> {
+                        j.requeueForVerify();
+                        j.verifyHold = false;
                         j.lastError = null;
                         LockedTransferStore.changed();
                         rebuild();
                         // Continue right away, in order: the requeued item is the first pending.
+                        if (!LockedTransferRunner.isRunning()) {
+                            LockedTransferRunner.start(j, null);
+                        }
+                    });
+                    b.setNegativeButton("Cancel", null);
+                    showDialog(b.create());
+                }));
+            }
+            // v4.67: mass-missing decision - only shown while the guard holds the job.
+            if (j.missingGuardHold) {
+                row.addView(button("Skip missing", v -> {
+                    AlertDialog.Builder b = new AlertDialog.Builder(ctx);
+                    b.setTitle("Skip " + j.missingIds.size() + " missing item(s)?");
+                    b.setMessage("They are marked as missing in the source chat and the job continues without them. Nothing is sent twice and nothing is deleted anywhere.");
+                    b.setPositiveButton("Skip them", (d, w) -> {
+                        for (int id : j.missingIds) {
+                            j.markMissing(id);
+                            j.missingMarked++;
+                        }
+                        j.missingIds.clear();
+                        j.missingGuardHold = false;
+                        j.lastError = null;
+                        LockedTransferStore.changed();
+                        rebuild();
                         if (!LockedTransferRunner.isRunning()) {
                             LockedTransferRunner.start(j, null);
                         }

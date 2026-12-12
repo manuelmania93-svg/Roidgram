@@ -154,6 +154,52 @@ public class LockedTransferJob {
     }
 
     /** Definitive rejection before anything was sent (e.g. FLOOD_WAIT): in-flight items go back to pending. */
+    // v4.67: duplicate protection + missing honesty.
+    /** Items requeued from UNCERTAIN: must be verified against the target chat before any resend. */
+    public final java.util.HashSet<Integer> verifyIds = new java.util.HashSet<>();
+    /** First dispatch time per item (attempt ledger); bounds the verify scan window. */
+    public final java.util.HashMap<Integer, Long> firstAttemptAt = new java.util.HashMap<>();
+    /** How many items Telegram reported as not existing in the source (card honesty line). */
+    public int missingMarked;
+    /** Mass-missing pause is active: the card shows the Skip-missing decision. */
+    public boolean missingGuardHold;
+    /** Ids awaiting the user's Skip-missing decision (persisted). */
+    public final ArrayList<Integer> missingIds = new ArrayList<>();
+    /** Verification could not decide (photo/text, no reliable fingerprint): item is held. */
+    public boolean verifyHold;
+
+    /** Uncertain -> pending, but flagged for target-chat verification before any resend. */
+    public int requeueForVerify() {
+        int n = 0;
+        for (int i = 0; i < states.length; i++) {
+            if (states[i] == UNCERTAIN) {
+                states[i] = PENDING;
+                verifyIds.add(ids.get(i));
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /** First dispatch of an item is remembered; later attempts never overwrite it. */
+    public void noteAttempt(int messageId) {
+        if (!firstAttemptAt.containsKey(messageId)) {
+            firstAttemptAt.put(messageId, System.currentTimeMillis());
+        }
+    }
+
+    /** A copy was found in the target chat: adopt it as the delivery proof, never resend. */
+    public void adoptVerified(int messageId, int serverMsgId, String note) {
+        int i = indexOf(messageId);
+        if (i >= 0 && states[i] == PENDING) {
+            states[i] = SENT;
+            String ts = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+                    .format(new java.util.Date());
+            sentReceipts.put(messageId, (serverMsgId > 0 ? "#" + serverMsgId : "found") + " " + ts + (note != null ? " " + note : ""));
+        }
+        verifyIds.remove(messageId);
+    }
+
     /** v4.66: flood-rejected items were never sent - straight back to pending, order kept. */
     public void requeueFlood(int messageId) {
         int i = indexOf(messageId);
