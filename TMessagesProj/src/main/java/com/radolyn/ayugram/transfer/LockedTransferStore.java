@@ -81,6 +81,7 @@ public class LockedTransferStore {
                 j.accountOwnerId = o.optLong("accountOwnerId", 0);
                 j.sourcePeerKind = o.optInt("sourcePeerKind", 0);
                 j.targetPeerKind = o.optInt("targetPeerKind", 0);
+                j.bulkAuditKey = o.optString("bulkAuditKey", null);
                 j.sourceDialogId = o.getLong("source");
                 j.targetDialogId = o.getLong("target");
                 j.threadId = o.optInt("thread", 0);
@@ -177,6 +178,7 @@ public class LockedTransferStore {
                 o.put("accountOwnerId", j.accountOwnerId);
                 o.put("sourcePeerKind", j.sourcePeerKind);
                 o.put("targetPeerKind", j.targetPeerKind);
+                if (j.bulkAuditKey != null) o.put("bulkAuditKey", j.bulkAuditKey);
                 o.put("source", j.sourceDialogId);
                 o.put("target", j.targetDialogId);
                 o.put("thread", j.threadId);

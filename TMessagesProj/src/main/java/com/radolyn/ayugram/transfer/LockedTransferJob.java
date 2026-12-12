@@ -18,6 +18,7 @@ public class LockedTransferJob {
     public long accountOwnerId;
     public int sourcePeerKind;
     public int targetPeerKind;
+    public String bulkAuditKey;
     public long sourceDialogId;
     public long targetDialogId;
     public int threadId;

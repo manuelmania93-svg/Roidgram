@@ -676,9 +676,15 @@ public class LockedTransferRunner {
 
     /** v4.53: reupload=false enqueues a monitored NATIVE forward (unlocked source, keeps "Forwarded from"). */
     public static LockedTransferJob enqueue(int account, long sourceDialogId, long targetDialogId, int threadId, boolean hideCaption, boolean notify, String title, ArrayList<MessageObject> messages, boolean reupload) {
+        return enqueue(account, sourceDialogId, targetDialogId, threadId, hideCaption, notify, title, messages, reupload, null);
+    }
+
+    public static LockedTransferJob enqueue(int account, long sourceDialogId, long targetDialogId, int threadId,
+            boolean hideCaption, boolean notify, String title, ArrayList<MessageObject> messages, boolean reupload, String auditKey) {
         LockedTransferJob job = new LockedTransferJob();
         job.id = Long.toHexString(System.currentTimeMillis()) + Long.toHexString(Utilities.random.nextLong() & 0xffffff);
         job.reupload = reupload;
+        job.bulkAuditKey = auditKey;
         job.account = account;
         job.accountOwnerId = UserConfig.getInstance(account).getClientUserId();
         job.sourcePeerKind = dialogKind(account, sourceDialogId);
@@ -1413,7 +1419,10 @@ public class LockedTransferRunner {
             req.top_msg_id = job.threadId;
             req.flags |= 512;
         }
+        final boolean audited = BulkForwardAudit.attempted(job.bulkAuditKey, job.account, job.sourceDialogId,
+                job.targetDialogId, job.threadId, req);
         ConnectionsManager.getInstance(job.account).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+            if (audited && error == null) BulkForwardAudit.received(job.bulkAuditKey, job.account, req, response);
             if (current != job) {
                 return;
             }

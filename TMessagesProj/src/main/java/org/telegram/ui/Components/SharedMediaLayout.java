@@ -1,5 +1,6 @@
 package org.telegram.ui.Components;
 
+import com.radolyn.ayugram.transfer.BulkForwardAudit;
 import static org.telegram.messenger.AndroidUtilities.dp;
 import static org.telegram.messenger.AndroidUtilities.dpf2;
 import static org.telegram.messenger.AndroidUtilities.lerp;
@@ -8101,15 +8102,16 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
     // v4.47: scan the target for media it already has, then start the bulk forward with dedupe.
     // On scan failure the forward runs without dedupe (toast says so) - never blocks the forward.
     private void scanTargetAndForward(final long src, final int[] ids, final long did, final int topicId) {
+        final String auditKey = BulkForwardAudit.begin(profileActivity.getCurrentAccount(), src, did, topicId, ids);
         final SendMessagesHelper.BulkForwardDedupe dedupe = new SendMessagesHelper.BulkForwardDedupe();
         android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Checking the target for media already there...", android.widget.Toast.LENGTH_SHORT).show();
         profileActivity.getSendMessagesHelper().collectTargetMedia(did, topicId, dedupe, null, ok -> {
             if (ok) {
                 android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Target has " + dedupe.mediaScanned + " media. Anything already there is skipped.", android.widget.Toast.LENGTH_LONG).show();
-                profileActivity.getSendMessagesHelper().forwardIdsInBatches(src, ids, 0, did, true, topicId, dedupe);
+                profileActivity.getSendMessagesHelper().forwardIdsInBatches(src, ids, 0, did, true, topicId, dedupe, auditKey);
             } else {
                 android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Target check failed - forwarding everything.", android.widget.Toast.LENGTH_LONG).show();
-                profileActivity.getSendMessagesHelper().forwardIdsInBatches(src, ids, 0, did, true, topicId);
+                profileActivity.getSendMessagesHelper().forwardIdsInBatches(src, ids, 0, did, true, topicId, null, auditKey);
             }
         });
     }
@@ -8133,6 +8135,58 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
                 android.widget.Toast.makeText(ctx, "Copied.", android.widget.Toast.LENGTH_SHORT).show();
             } catch (Throwable ignore) {}
         });
+        b.setNeutralButton("Reconcile run", (d, w) -> showReconcileRuns());
+        b.setNegativeButton(getString(R.string.Close), null);
+        b.show();
+    }
+
+    private void showReconcileRuns() {
+        BulkForwardAudit.runs(profileActivity.getCurrentAccount(), dialog_id, runs -> {
+            android.content.Context ctx = getContext();
+            if (ctx == null) return;
+            AlertDialog.Builder b = new AlertDialog.Builder(ctx, resourcesProvider);
+            b.setTitle("Reconcile Forward run");
+            if (runs.isEmpty()) {
+                b.setMessage("No complete selection was saved for this chat. Older runs cannot be reconstructed from counts or filenames.");
+            } else {
+                CharSequence[] labels = new CharSequence[runs.size()];
+                for (int i = 0; i < labels.length; i++) {
+                    BulkForwardAudit.Run run = runs.get(i);
+                    labels[i] = android.text.format.DateFormat.getDateFormat(ctx).format(new java.util.Date(run.started))
+                            + " " + android.text.format.DateFormat.getTimeFormat(ctx).format(new java.util.Date(run.started))
+                            + "  |  " + run.selected.length + " selected  |  target " + run.target
+                            + (run.topic > 0 ? "/" + run.topic : "");
+                }
+                b.setItems(labels, (d, which) -> {
+                    android.widget.Toast.makeText(ctx, "Checking saved destination receipts. Nothing will be sent.", android.widget.Toast.LENGTH_SHORT).show();
+                    BulkForwardAudit.reconcile(runs.get(which).key, report -> {
+                        if (report != null) showReconcileReport(report, 0);
+                        else android.widget.Toast.makeText(ctx, "Run unavailable on the active account.", android.widget.Toast.LENGTH_SHORT).show();
+                    });
+                });
+            }
+            b.setNegativeButton(getString(R.string.Close), null);
+            b.show();
+        });
+    }
+
+    private void showReconcileReport(BulkForwardAudit.Report report, int from) {
+        android.content.Context ctx = getContext();
+        if (ctx == null || !BulkForwardAudit.stillOnOriginalAccount(report.run)) return;
+        int end = Math.min(from + 100, report.rows.size());
+        StringBuilder body = new StringBuilder("Confirmed present: ").append(report.present)
+                .append("\nNot sent by this run: ").append(report.notSent)
+                .append("\nUnverified: ").append(report.unverified)
+                .append("\nNot sent by this run does not prove absent from the destination. Nothing was resent.\n");
+        if (!report.note.isEmpty()) body.append(report.note).append('\n');
+        body.append("\nSelection entries ").append(from + 1).append("–").append(end)
+                .append(" of ").append(report.rows.size()).append("\n\n");
+        for (int i = from; i < end; i++) body.append(report.rows.get(i)).append('\n');
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx, resourcesProvider);
+        b.setTitle("Forward reconciliation");
+        b.setMessage(body.toString());
+        if (end < report.rows.size()) b.setPositiveButton("Next 100", (d, w) -> showReconcileReport(report, end));
+        if (from > 0) b.setNeutralButton("Previous 100", (d, w) -> showReconcileReport(report, Math.max(0, from - 100)));
         b.setNegativeButton(getString(R.string.Close), null);
         b.show();
     }

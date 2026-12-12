@@ -1127,7 +1127,8 @@ public class MessagesStorage extends BaseController {
                                 }
                                 break;
                             }
-                            case 104: {
+                            case 104:
+                            case 105: {
                                 // v4.51: persisted tail of an interrupted bulk forward (see
                                 // SendMessagesHelper.persistForwardTail / replayForwardTail).
                                 long fwdSrc = data.readInt64(false);
@@ -1144,7 +1145,8 @@ public class MessagesStorage extends BaseController {
                                 for (int i = 0; i < fwdCount; i++) {
                                     fwdIds[i] = data.readInt32(false);
                                 }
-                                AndroidUtilities.runOnUIThread(() -> getSendMessagesHelper().replayForwardTail(fwdSrc, fwdPeer, fwdTopicId, fwdByName, fwdDedupe, fwdIds, taskId));
+                                String auditKey = type == 105 ? data.readString(false) : null;
+                                AndroidUtilities.runOnUIThread(() -> getSendMessagesHelper().replayForwardTail(fwdSrc, fwdPeer, fwdTopicId, fwdByName, fwdDedupe, fwdIds, taskId, auditKey));
                                 break;
                             }
                             case 9: {

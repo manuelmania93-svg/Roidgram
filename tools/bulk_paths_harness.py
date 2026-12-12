@@ -599,9 +599,9 @@ def test_v451_static():
     assert 'runOnUIThread(() -> bulkLoadPage(tab, nextOffsetId, total), pageDelay);' in sml
 
     # tail persisted before each chunk; natural end consumes it
-    assert 'final long freshTail = persistForwardTail(srcDialog, peer, topMsgId, forwardFromMyName, bulkForwardDedupe != null, ids, from);' in smh
-    assert 'data.writeInt32(104);' in smh
-    i = smh.index('final int sentSoFar, final int errRetries, final long tailTaskId) {')
+    assert 'final long freshTail = persistForwardTail(srcDialog, peer, topMsgId, forwardFromMyName, bulkForwardDedupe != null, ids, from, auditKey);' in smh
+    assert 'data.writeInt32(auditKey == null ? 104 : 105);' in smh
+    i = smh.index('final int sentSoFar, final int errRetries, final long tailTaskId, final String auditKey) {')
     worker = smh[i:i+12000]  # window covers the whole worker incl. v4.53 routing growth
     assert 'getMessagesStorage().removePendingTask(tailTaskId);' in worker
     assert worker.count('restTail') >= 6  # declaration + 5 threaded recursions
@@ -613,10 +613,10 @@ def test_v451_static():
     assert 'collectTargetMedia(peer, topMsgId, dedupe, null, ok ->' in body
 
     # replay wired into pending-task loading with bounds check
-    k = ms.index('case 104: {')
+    k = ms.index('case 104:')
     cbody = ms[k:k+1500]
     assert 'fwdCount <= 0 || fwdCount > 200000' in cbody
-    assert 'getSendMessagesHelper().replayForwardTail(fwdSrc, fwdPeer, fwdTopicId, fwdByName, fwdDedupe, fwdIds, taskId)' in cbody
+    assert 'getSendMessagesHelper().replayForwardTail(fwdSrc, fwdPeer, fwdTopicId, fwdByName, fwdDedupe, fwdIds, taskId, auditKey)' in cbody
 
     print("v4.51 static: 3/3")
 
@@ -635,7 +635,7 @@ def test_v452_static():
     # (v4.53 merged the condition with the monitored branch; locked chunks still enqueue
     # with reupload=true via lockedChunk)
     assert 'hasAyuForwardMessages(list)' in smh
-    assert 'LockedTransferRunner.enqueue(\n                            currentAccount, srcDialog, peer, topMsgId, false, true, srcTitle, list, lockedChunk);' in smh
+    assert 'LockedTransferRunner.enqueue(\n                            currentAccount, srcDialog, peer, topMsgId, false, true, srcTitle, list, lockedChunk, chunkAuditKey);' in smh
     assert 'LockedTransferRunner.start(queuedJob, null);' in smh
     assert 'if (!bulkForwardQueueStarted) {' in smh
 
@@ -709,7 +709,7 @@ def test_v453_static():
 
     # routing: locked or monitored chunks enqueue; monitored passes reupload=false
     assert 'if (hasAyuForwardMessages(list) || bulkForwardMonitored) {' in smh
-    assert 'srcTitle, list, lockedChunk);' in smh
+    assert 'srcTitle, list, lockedChunk, chunkAuditKey);' in smh
     assert '"Large bulk: forwarding runs monitored in Locked transfers (progress + resume)."' in smh
 
     # job mode flag, persisted backward-compatibly (old jobs default to reupload)
