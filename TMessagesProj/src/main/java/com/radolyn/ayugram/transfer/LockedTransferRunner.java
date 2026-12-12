@@ -620,7 +620,8 @@ public class LockedTransferRunner {
                     }
                     waitingUpload = false;
                     detail = "";
-                    status = "Uploading the compressed video...";
+                    // Generic on purpose: this observer fires for ANY upload, compressed or not.
+                    status = "Uploading video...";
                     progressPhase = "Uploading " + (uploadLabel.isEmpty() ? "" : uploadLabel + " ") + (up >> 20) + " / " + (total >> 20) + " MB"
                             + (upSpeedBps > 0 ? " · " + (upSpeedBps >= 1048576 ? (upSpeedBps >> 20) + " MB/s" : (upSpeedBps >> 10) + " KB/s") : "");
                     if (pct != progressPct) {
