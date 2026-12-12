@@ -19,6 +19,7 @@ import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tgnet.tl.TL_update;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -1092,8 +1093,8 @@ public class LockedTransferRunner {
                 java.util.HashMap<Long, Integer> byRandom = new java.util.HashMap<>();
                 if (response instanceof TLRPC.Updates) {
                     for (TLRPC.Update u : ((TLRPC.Updates) response).updates) {
-                        if (u instanceof TLRPC.TL_update.TL_updateMessageID) {
-                            byRandom.put(((TLRPC.TL_update.TL_updateMessageID) u).random_id, ((TLRPC.TL_update.TL_updateMessageID) u).id);
+                        if (u instanceof TL_update.TL_updateMessageID) {
+                            byRandom.put(((TL_update.TL_updateMessageID) u).random_id, ((TL_update.TL_updateMessageID) u).id);
                         }
                     }
                 }
