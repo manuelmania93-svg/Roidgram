@@ -21,6 +21,43 @@ public class LockedTransferJobTest {
     }
 
     @Test
+    public void ackWithoutDestinationHoldsWithoutRequeue() {
+        LockedTransferJob j = job(3);
+        j.markInflight(100);
+        assertTrue(j.applyDeliveryEvidence(100, 987, 1));
+        j.markInflight(101);
+        assertFalse(j.applyDeliveryEvidence(101, 0, 2));
+        assertEquals(LockedTransferJob.SENT, j.states[0]);
+        assertEquals(LockedTransferJob.UNCERTAIN, j.states[1]);
+        assertEquals(LockedTransferJob.PENDING, j.states[2]);
+        assertEquals(1, j.verifiedDeliveryCount());
+        assertFalse(j.sentReceipts.containsKey(101));
+        assertTrue(j.deliveryHold);
+        assertEquals(LockedTransferJob.DELIVERY_UNCONFIRMED, j.lastError);
+        assertEquals(0, j.requeue(LockedTransferJob.FAILED));
+        assertEquals(0, j.requeueForVerify());
+        assertEquals(0, j.requeue(LockedTransferJob.UNCERTAIN));
+        assertFalse(j.applyDeliveryEvidence(101, 988, 3));
+        assertTrue(j.deliveryHold);
+    }
+
+    @Test
+    public void legacyAckAndMissingReceiptAreHeldWithoutLosingProvenReceipt() {
+        LockedTransferJob j = job(4);
+        for (int id : j.ids) j.markInflight(id);
+        assertTrue(j.applyDeliveryEvidence(100, 987, 1));
+        j.markDone(101, true);
+        j.sentReceipts.put(101, "acked 14:07:48");
+        j.markDone(102, true);
+        assertTrue(j.holdLegacyUnverifiedDeliveries());
+        assertFalse(j.holdLegacyUnverifiedDeliveries());
+        assertEquals(1, j.verifiedDeliveryCount());
+        assertEquals(2, j.count(LockedTransferJob.UNCERTAIN));
+        assertTrue(j.deliveryHold);
+        assertEquals("acked 14:07:48", j.sentReceipts.get(101));
+    }
+
+    @Test
     public void inflightBecomesUncertainNotPending() {
         LockedTransferJob j = job(4);
         j.markInflight(100);

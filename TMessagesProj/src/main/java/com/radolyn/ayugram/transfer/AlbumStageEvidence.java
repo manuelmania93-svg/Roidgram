@@ -6,6 +6,7 @@ public final class AlbumStageEvidence {
     private final int account, topic;
     private boolean staged, uploaded, requested, confirmed, ended;
     private String waitStage;
+    private int confirmedServerId;
 
     public AlbumStageEvidence(int account, long owner, long dialog, int topic) {
         this.account = account; this.owner = owner; this.dialog = dialog; this.topic = topic;
@@ -30,8 +31,13 @@ public final class AlbumStageEvidence {
     }
 
     public synchronized void confirmed(int slot, long user, long peer, int thread, int serverId) {
-        if (requested && sameAccount(slot, user) && dialog == peer && sameTopic(thread) && serverId > 0) confirmed = true;
+        if (requested && sameAccount(slot, user) && dialog == peer && sameTopic(thread) && serverId > 0) {
+            confirmed = true;
+            confirmedServerId = serverId;
+        }
     }
+
+    public synchronized int confirmedServerId() { return confirmedServerId; }
 
     private boolean sameTopic(int observed) { return topic == observed || (topic == 0 && observed == 1); }
 

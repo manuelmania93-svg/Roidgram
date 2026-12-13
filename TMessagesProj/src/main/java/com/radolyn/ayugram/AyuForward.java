@@ -1164,6 +1164,7 @@ public class AyuForward {
 
     /** v4.62: receipt of the last confirmed send on this forward run (serial loop = race-free). */
     public volatile AyuSequentialUtils.SendReceipt lastReceipt;
+    public volatile boolean lastReceiptForDispatch;
     public volatile com.radolyn.ayugram.transfer.AlbumStageEvidence albumStage;
     /** v4.66: the last item's failure came with per-item flood evidence (its exact message
      *  id or upload path was rate-limit-rejected) - the only case the runner auto-retries. */
@@ -1186,8 +1187,9 @@ public class AyuForward {
         int res = AyuSequentialUtils.dispatchSendSync(currentAccount, targetDialogId, effectiveUploadPath, waitForMessage, waitForUpload && !TextUtils.isEmpty(effectiveUploadPath), () -> dispatchForTransferOwner(() ->
                 SendMessagesHelper.getInstance(currentAccount).sendMessage(params)), receipt, () -> stopRequested || disposed || !transferOwnerActive());
         if (observed != null) observed.ended(receipt.uploadWaitExpired, receipt.deliveryWaitExpired);
-        if (res == AyuSequentialUtils.SEND_CONFIRMED) {
+        if (res == AyuSequentialUtils.SEND_CONFIRMED && !lastReceiptForDispatch) {
             lastReceipt = receipt;
+            lastReceiptForDispatch = true;
         }
         // v4.66: per-item proof, not account-level timing: only THIS item's bound message id
         // or upload file being rate-limit-rejected counts (consumed once, serial loop).

@@ -34,6 +34,8 @@ public class LockedTransferJob {
     public boolean project;
     public String title = "";
     public long createdAt;
+    public static final String DELIVERY_UNCONFIRMED = "Delivery unconfirmed. Queue paused; no automatic resend.";
+    public boolean deliveryHold;
     public String lastError;
     public volatile String lastAlbumDiagnostic;
     // Part-level resume for one split item: which message, how many parts, per-part state
@@ -100,7 +102,61 @@ public class LockedTransferJob {
     public void noteSent(int messageId, int serverMsgId, long confirmedAt) {
         String ts = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
                 .format(new java.util.Date(confirmedAt > 0 ? confirmedAt : System.currentTimeMillis()));
-        sentReceipts.put(messageId, (serverMsgId > 0 ? "#" + serverMsgId : "acked") + " " + ts);
+        if (serverMsgId > 0) sentReceipts.put(messageId, "#" + serverMsgId + " " + ts);
+    }
+
+    /** Apply delivery evidence only; a missing ID must never advance or clean up the job. */
+    public boolean applyDeliveryEvidence(int messageId, int serverMsgId, long confirmedAt) {
+        int i = indexOf(messageId);
+        if (i < 0 || states[i] != INFLIGHT) return false;
+        if (serverMsgId <= 0) {
+            markUncertain(messageId);
+            holdUnconfirmedDelivery();
+            return false;
+        }
+        noteSent(messageId, serverMsgId, confirmedAt);
+        markDone(messageId, true);
+        return true;
+    }
+
+    public void holdUnconfirmedDelivery() {
+        deliveryHold = true;
+        lastError = DELIVERY_UNCONFIRMED;
+    }
+
+    public boolean isVerifiedReceipt(int messageId) {
+        int i = indexOf(messageId);
+        return i >= 0 && states[i] == SENT && hasDestinationId(sentReceipts.get(messageId));
+    }
+
+    public int verifiedDeliveryCount() {
+        int count = 0;
+        for (int id : ids) if (isVerifiedReceipt(id)) count++;
+        return count;
+    }
+
+    /** Old versions sometimes wrote Sent with only an ack, or with no receipt. */
+    public boolean holdLegacyUnverifiedDeliveries() {
+        boolean changed = false;
+        for (int i = 0; i < states.length; i++) {
+            if (states[i] == SENT && !hasDestinationId(sentReceipts.get(ids.get(i)))) {
+                states[i] = UNCERTAIN;
+                changed = true;
+            }
+        }
+        if (changed) holdUnconfirmedDelivery();
+        return changed;
+    }
+
+    private static boolean hasDestinationId(String receipt) {
+        if (receipt == null || !receipt.startsWith("#")) return false;
+        int separator = receipt.indexOf(' ');
+        if (separator < 2) return false;
+        try {
+            return Integer.parseInt(receipt.substring(1, separator)) > 0;
+        } catch (NumberFormatException ex) {
+            return false;
+        }
     }
 
     public void markDone(int messageId, boolean sent) {
@@ -175,6 +231,7 @@ public class LockedTransferJob {
 
     /** Uncertain -> pending, but flagged for target-chat verification before any resend. */
     public int requeueForVerify() {
+        if (deliveryHold) return 0;
         int n = 0;
         for (int i = 0; i < states.length; i++) {
             if (states[i] == UNCERTAIN) {
@@ -245,6 +302,7 @@ public class LockedTransferJob {
     }
 
     public int requeue(char from) {
+        if (deliveryHold) return 0;
         int n = 0;
         for (int i = 0; i < states.length; i++) {
             if (states[i] == from) {

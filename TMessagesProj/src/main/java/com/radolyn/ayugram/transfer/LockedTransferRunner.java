@@ -832,6 +832,12 @@ public class LockedTransferRunner {
             changed();
             return;
         }
+        if (job.deliveryHold) {
+            job.holdUnconfirmedDelivery();
+            LockedTransferStore.changed();
+            changed();
+            return;
+        }
         if (job.hasPending() == false) {
             android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Locked transfer: nothing pending in this job.", android.widget.Toast.LENGTH_LONG).show();
             return;
@@ -914,6 +920,7 @@ public class LockedTransferRunner {
             public void onItemStart(MessageObject m) {
                 if (forward != null) {
                     forward.lastReceipt = null;
+                    forward.lastReceiptForDispatch = false;
                     forward.albumStage = null;
                 }
                 activeItemId = m.getId();
@@ -954,16 +961,20 @@ public class LockedTransferRunner {
                 activeItemId = 0;
                 AlbumStageEvidence observed = forward == null ? null : forward.albumStage;
                 if (observed != null) job.lastAlbumDiagnostic = observed.summary();
-                boolean sent = result == com.radolyn.ayugram.utils.seq.AyuSequentialUtils.SEND_CONFIRMED;
-                if (sent && forward != null && forward.lastReceipt != null) {
-                    job.noteSent(m.getId(), forward.lastReceipt.serverId, forward.lastReceipt.confirmedAt);
+                boolean acknowledged = result == com.radolyn.ayugram.utils.seq.AyuSequentialUtils.SEND_CONFIRMED;
+                com.radolyn.ayugram.utils.seq.AyuSequentialUtils.SendReceipt receipt = forward == null ? null : forward.lastReceipt;
+                int destinationId = job.splitMsgId == m.getId() ? 0 : observed != null ? observed.confirmedServerId()
+                        : (receipt != null && receipt.matchesDestination(job.account, job.accountOwnerId,
+                                job.targetPeerKind, job.targetDialogId, job.threadId) ? receipt.serverId : 0);
+                boolean sent = acknowledged && job.applyDeliveryEvidence(m.getId(), destinationId,
+                        receipt == null ? 0 : receipt.confirmedAt);
+                if (acknowledged && !sent) {
+                    job.holdUnconfirmedDelivery();
+                    if (forward != null) forward.requestStop();
                 }
                 if (sent) {
                     // Delete-original only on a real server confirmation - never on a timeout.
                     maybeDeleteOriginal(job, m);
-                }
-                if (sent && job.splitMsgId == m.getId()) {
-                    job.clearSplit();
                 }
                 waitingUpload = false;
                 detail = "";
@@ -979,9 +990,10 @@ public class LockedTransferRunner {
                 // order, no fail-streak burn. An unrelated account flood or a generic failure
                 // never qualifies; an uncertain outcome is never auto-retried.
                 boolean floodRequeued = FloodWaitTracker.shouldRequeueAfterFlood(result, forward != null && forward.lastItemFloodRejected);
-                if (result == com.radolyn.ayugram.utils.seq.AyuSequentialUtils.SEND_UNCERTAIN) {
+                if (result == com.radolyn.ayugram.utils.seq.AyuSequentialUtils.SEND_UNCERTAIN || (acknowledged && !sent)) {
                     job.markUncertain(m.getId());
                     stoppedOnUncertain = true;
+                    if (!stopRequested) job.holdUnconfirmedDelivery();
                 } else if (floodRequeued) {
                     job.requeueFlood(m.getId());
                 } else {
@@ -990,7 +1002,8 @@ public class LockedTransferRunner {
                 if (sent) {
                     failStreak = 0;
                     autoResumeRetries = 0;
-                } else if (result != com.radolyn.ayugram.utils.seq.AyuSequentialUtils.SEND_UNCERTAIN && !floodRequeued) {
+                } else if (result != com.radolyn.ayugram.utils.seq.AyuSequentialUtils.SEND_UNCERTAIN
+                        && !(acknowledged && !sent) && !floodRequeued) {
                     failStreak++;
                 }
                 LockedTransferStore.changed();
@@ -1166,6 +1179,7 @@ public class LockedTransferRunner {
                 }
                 return;
             }
+            if (job.deliveryHold) { finish(LockedTransferJob.DELIVERY_UNCONFIRMED); return; }
             if (!ownerMatches(job)) { finish("Original account is no longer active. Queue held."); return; }
             if (failStreak >= MAX_FAIL_STREAK) {
                 autoResumeBatch(job, MAX_FAIL_STREAK + " items in a row could not be sent");
@@ -1307,7 +1321,7 @@ public class LockedTransferRunner {
             changed();
             forward.forwardMessages(batch, job.targetDialogId, false, job.hideCaption, job.notify, 0, 0, shouldContinue -> {
                 job.settleInflight();
-                if (forward != null) {
+                if (forward != null && !job.deliveryHold) {
                     if (cancelRequested) {
                         forward.clearKeepForResume();
                     }
@@ -1328,6 +1342,10 @@ public class LockedTransferRunner {
                     }
                 }
                 LockedTransferStore.changed();
+                if (job.deliveryHold && !cancelRequested) {
+                    finish(LockedTransferJob.DELIVERY_UNCONFIRMED);
+                    return;
+                }
                 if (!shouldContinue) {
                     String reason = forward != null ? forward.consumeLastFailureReason() : null;
                     if (stopRequested && cancelRequested) {
@@ -1443,22 +1461,51 @@ public class LockedTransferRunner {
                 return;
             }
             if (error == null) {
-                // v4.62: per-item receipts - the response maps each random_id to its server message id.
-                java.util.HashMap<Long, Integer> byRandom = new java.util.HashMap<>();
-                if (response instanceof TLRPC.Updates) {
+                // Token-to-ID mapping is not enough without the matching destination message.
+                HashMap<Long, Integer> byRandom = new HashMap<>();
+                HashMap<Integer, Long> byId = new HashMap<>();
+                HashSet<Long> ambiguous = new HashSet<>();
+                HashSet<Integer> matchedDestination = new HashSet<>();
+                HashSet<Integer> seen = new HashSet<>();
+                if (ownerMatches(job) && response instanceof TLRPC.Updates) {
+                    boolean forum = ChatObject.isForum(job.account, job.targetDialogId);
+                    long expectedTopic = forum && job.threadId == 0 ? 1 : job.threadId;
                     for (TLRPC.Update u : ((TLRPC.Updates) response).updates) {
                         if (u instanceof TL_update.TL_updateMessageID) {
-                            byRandom.put(((TL_update.TL_updateMessageID) u).random_id, ((TL_update.TL_updateMessageID) u).id);
+                            TL_update.TL_updateMessageID ack = (TL_update.TL_updateMessageID) u;
+                            if (ack.id <= 0 || !req.random_id.contains(ack.random_id)) continue;
+                            Integer prior = byRandom.put(ack.random_id, ack.id);
+                            Long other = byId.put(ack.id, ack.random_id);
+                            if (prior != null && prior != ack.id) ambiguous.add(ack.random_id);
+                            if (other != null && other != ack.random_id) {
+                                ambiguous.add(other);
+                                ambiguous.add(ack.random_id);
+                            }
+                            continue;
+                        }
+                        TLRPC.Message m = u instanceof TL_update.TL_updateNewMessage
+                                ? ((TL_update.TL_updateNewMessage) u).message
+                                : u instanceof TL_update.TL_updateNewChannelMessage
+                                ? ((TL_update.TL_updateNewChannelMessage) u).message : null;
+                        if (m == null || m instanceof TLRPC.TL_messageEmpty || m.id <= 0) continue;
+                        long topic = forum ? MessageObject.getTopicId(job.account, m, true) : 0;
+                        if (!seen.add(m.id)) matchedDestination.remove(m.id);
+                        else if (m.out && topic == expectedTopic
+                                && matchesPeer(job.targetPeerKind, job.targetDialogId, m, job.accountOwnerId)) {
+                            matchedDestination.add(m.id);
                         }
                     }
                 }
                 long nowAck = System.currentTimeMillis();
                 for (int i = 0; i < batch.size(); i++) {
-                    Integer serverId = byRandom.get(req.random_id.get(i));
-                    job.noteSent(batch.get(i), serverId != null ? serverId : 0, nowAck);
+                    long random = req.random_id.get(i);
+                    Integer mapped = byRandom.get(random);
+                    int verified = mapped != null && !ambiguous.contains(random) && matchedDestination.contains(mapped) ? mapped : 0;
+                    job.applyDeliveryEvidence(batch.get(i), verified, nowAck);
                 }
-                for (int id : batch) {
-                    job.markDone(id, true);
+                if (job.deliveryHold) {
+                    finish(LockedTransferJob.DELIVERY_UNCONFIRMED);
+                    return;
                 }
                 forwardIsolate = false;
                 failStreak = 0;
@@ -1506,6 +1553,7 @@ public class LockedTransferRunner {
      * MAX_AUTO_RESUME resumes without any progress the job pauses as before.
      */
     private static void autoResumeBatch(LockedTransferJob job, String reason) {
+        if (job.deliveryHold) { finish(LockedTransferJob.DELIVERY_UNCONFIRMED); return; }
         if (autoResumeRetries >= MAX_AUTO_RESUME) {
             finish((reason != null && reason.length() > 0 ? reason + " - " : "") + "Auto-resumed " + MAX_AUTO_RESUME + " times without progress. Paused.");
             return;
@@ -1609,7 +1657,7 @@ public class LockedTransferRunner {
         LockedTransferJob job = current;
         if (job != null) {
             job.settleInflight();
-            job.lastError = error;
+            job.lastError = job.deliveryHold ? LockedTransferJob.DELIVERY_UNCONFIRMED : error;
             LockedTransferStore.changed();
         }
         if (forward != null) {
@@ -1633,7 +1681,7 @@ public class LockedTransferRunner {
         changed();
         if (error == null) {
             for (LockedTransferJob next : LockedTransferStore.all()) {
-                if (next != job && next.hasPending() && next.lastError == null && ownerMatches(next)) {
+                if (next != job && !next.deliveryHold && next.hasPending() && next.lastError == null && ownerMatches(next)) {
                     startInternal(next, null);
                     break;
                 }
@@ -1654,7 +1702,7 @@ public class LockedTransferRunner {
             return;
         }
         for (LockedTransferJob next : LockedTransferStore.all()) {
-            if (next.hasPending() && next.lastError == null && ownerMatches(next)) {
+            if (!next.deliveryHold && next.hasPending() && next.lastError == null && ownerMatches(next)) {
                 autoResumed = true;
                 start(next, null);
                 break;

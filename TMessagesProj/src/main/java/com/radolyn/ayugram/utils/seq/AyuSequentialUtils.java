@@ -115,6 +115,24 @@ public abstract class AyuSequentialUtils {
         public long confirmedAt;
         public boolean uploadWaitExpired;
         public boolean deliveryWaitExpired;
+        private TLRPC.Message serverMessage;
+
+        public boolean matchesDestination(int account, long expectedOwner, int peerKind, long peer, int thread) {
+            TLRPC.Message message = serverMessage;
+            if (message == null || message instanceof TLRPC.TL_messageEmpty || !message.out || message.peer_id == null) return false;
+            TLRPC.Peer actual = message.peer_id;
+            int actualKind = actual instanceof TLRPC.TL_peerUser ? com.radolyn.ayugram.transfer.TransferPeerBinding.USER
+                    : actual instanceof TLRPC.TL_peerChat ? com.radolyn.ayugram.transfer.TransferPeerBinding.GROUP
+                    : actual instanceof TLRPC.TL_peerChannel ? com.radolyn.ayugram.transfer.TransferPeerBinding.CHANNEL : 0;
+            boolean forum = org.telegram.messenger.ChatObject.isForum(account, peer);
+            long actualTopic = forum ? MessageObject.getTopicId(account, message, true) : 0;
+            return actualTopic == (forum && thread == 0 ? 1 : thread)
+                    && com.radolyn.ayugram.transfer.TransferPeerBinding.ownerMatches(expectedOwner,
+                            org.telegram.messenger.UserConfig.getInstance(account).getClientUserId())
+                    && com.radolyn.ayugram.transfer.TransferPeerBinding.matches(peerKind, peer, actualKind,
+                            DialogObject.getPeerDialogId(actual))
+                    && serverId > 0 && serverId == message.id;
+        }
     }
 
     public static int dispatchSendSync(int currentAccount, long targetDialogId, String uploadPath, boolean waitForMessage, boolean waitForUpload, DispatchAction action) {
@@ -218,6 +236,7 @@ public abstract class AyuSequentialUtils {
         if (result == SEND_CONFIRMED && receipt != null && messageWaiter != null) {
             receipt.localId = messageWaiter.sendingId;
             receipt.serverId = messageWaiter.confirmedServerId;
+            receipt.serverMessage = messageWaiter.confirmedMessage;
             receipt.confirmedAt = messageWaiter.confirmedAt;
         }
 

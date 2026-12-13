@@ -656,13 +656,13 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
             if (det != null && !det.isEmpty()) {
                 c.addView(text(det, false, true));
             }
-        } else if (j.lastError != null) {
-            c.addView(text(j.lastError, false, true));
+        } else if (j.deliveryHold || j.lastError != null) {
+            c.addView(text(j.deliveryHold ? LockedTransferJob.DELIVERY_UNCONFIRMED : j.lastError, false, true));
         }
         // v4.66: known Telegram rate limit on this account - how long, and that the
         // transfer continues automatically afterwards (order kept, nothing resent).
         String floodLine = FloodWaitTracker.describe(j.account);
-        if (!floodLine.isEmpty() && j.hasPending()) {
+        if (!j.deliveryHold && !floodLine.isEmpty() && j.hasPending()) {
             c.addView(text(floodLine, false, true));
         }
         // v4.62: per-item delivery verification - each confirmed file with its target-chat
@@ -671,11 +671,12 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
         if (diagnostic != null) {
             c.addView(text(diagnostic, false, false));
         }
-        if (!j.sentReceipts.isEmpty()) {
-            c.addView(text("Verified delivered: " + j.sentReceipts.size(), true, false));
+        int verifiedCount = j.verifiedDeliveryCount();
+        if (verifiedCount > 0) {
+            c.addView(text("Verified delivered: " + verifiedCount, true, false));
             int shown = 0;
             for (java.util.Map.Entry<Integer, String> e : j.sentReceipts.entrySet()) {
-                if (++shown <= Math.max(0, j.sentReceipts.size() - 5)) {
+                if (!j.isVerifiedReceipt(e.getKey()) || ++shown <= Math.max(0, verifiedCount - 5)) {
                     continue; // show the last 5
                 }
                 String lbl = j.labels.get(e.getKey());
@@ -684,7 +685,7 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
         }
         int u = j.count(LockedTransferJob.UNCERTAIN);
         if (u > 0) {
-            c.addView(text("Uncertain items were being uploaded when the transfer stopped. They may or may not have arrived, so they are held and never resent automatically.", false, true));
+            c.addView(text("Uncertain items have no verified delivery. They may or may not have arrived and are never resent automatically.", false, true));
         }
         // v4.67: honest labels for source-missing items + duplicate-check state.
         if (j.missingMarked > 0) {
@@ -732,11 +733,11 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
                     showDialog(b.create());
                 }));
             }
-            if (j.hasPending() && j.accountOwnerId != 0) {
+            if (!j.deliveryHold && j.hasPending() && j.accountOwnerId != 0) {
                 // v4.65: every card continues on its own - tap queues it behind the running one.
                 row.addView(button("Resume", v -> LockedTransferRunner.start(j, null)));
             }
-            if (LockedTransferRunner.ownerMatches(j) && j.count(LockedTransferJob.FAILED) > 0) {
+            if (!j.deliveryHold && LockedTransferRunner.ownerMatches(j) && j.count(LockedTransferJob.FAILED) > 0) {
                 row.addView(button("Retry failed", v -> {
                     j.requeue(LockedTransferJob.FAILED);
                     j.lastError = null;
@@ -747,7 +748,7 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
                     }
                 }));
             }
-            if (LockedTransferRunner.ownerMatches(j) && u > 0) {
+            if (!j.deliveryHold && LockedTransferRunner.ownerMatches(j) && u > 0) {
                 row.addView(button("Resend uncertain", v -> {
                     AlertDialog.Builder b = new AlertDialog.Builder(ctx);
                     b.setTitle("Resend " + u + " uncertain item(s)?");
@@ -768,7 +769,7 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
                 }));
             }
             // v4.67: mass-missing decision - only shown while the guard holds the job.
-            if (LockedTransferRunner.ownerMatches(j) && j.missingGuardHold) {
+            if (!j.deliveryHold && LockedTransferRunner.ownerMatches(j) && j.missingGuardHold) {
                 row.addView(button("Skip missing", v -> {
                     AlertDialog.Builder b = new AlertDialog.Builder(ctx);
                     b.setTitle("Skip " + j.missingIds.size() + " missing item(s)?");

@@ -95,6 +95,7 @@ public class LockedTransferStore {
                 j.title = o.optString("title", "");
                 j.createdAt = o.optLong("created");
                 j.lastError = o.optString("error", null);
+                j.deliveryHold = o.optBoolean("deliveryHold", false);
                 j.lastAlbumDiagnostic = o.optString("albumDiagnostic", null);
                 JSONArray ids = o.getJSONArray("ids");
                 String st = o.getString("states");
@@ -156,7 +157,9 @@ public class LockedTransferStore {
                         }
                     }
                 }
+                if (j.holdLegacyUnverifiedDeliveries()) settled = true;
                 if (j.settleInflight() > 0) {
+                    j.holdUnconfirmedDelivery();
                     settled = true;
                 }
                 jobs.add(j);
@@ -192,6 +195,7 @@ public class LockedTransferStore {
                 o.put("title", j.title);
                 o.put("created", j.createdAt);
                 if (j.lastAlbumDiagnostic != null) o.put("albumDiagnostic", j.lastAlbumDiagnostic);
+                if (j.deliveryHold) o.put("deliveryHold", true);
                 if (j.lastError != null) {
                     o.put("error", j.lastError);
                 }

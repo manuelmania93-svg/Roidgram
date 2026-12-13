@@ -1,6 +1,7 @@
 package com.radolyn.ayugram.utils.seq;
 
 import org.telegram.messenger.NotificationCenter;
+import org.telegram.tgnet.TLRPC;
 import org.telegram.messenger.SendMessagesHelper;
 import org.telegram.messenger.UserConfig;
 
@@ -26,6 +27,7 @@ public class DummyMessageWaiter extends SyncWaiter {
     public int sendingId;
     /** v4.62 receipt: server-side message id (0 when the ack type carries none) + confirm time. */
     public volatile int confirmedServerId;
+    public volatile TLRPC.Message confirmedMessage;
     public volatile long confirmedAt;
 
     public DummyMessageWaiter(int currentAccount) {
@@ -188,6 +190,9 @@ public class DummyMessageWaiter extends SyncWaiter {
                 // messageReceivedByServer carries the new server id as args[1]; messageReceivedByAck
                 // and messageSendError carry only the local id.
                 if (id == NotificationCenter.messageReceivedByServer && args.length > 1 && args[1] instanceof Integer) {
+                    if (args.length > 6 && Boolean.FALSE.equals(args[6]) && args[2] instanceof TLRPC.Message) {
+                        confirmedMessage = (TLRPC.Message) args[2];
+                    }
                     confirmedServerId = (Integer) args[1];
                 }
                 confirmedAt = System.currentTimeMillis();
