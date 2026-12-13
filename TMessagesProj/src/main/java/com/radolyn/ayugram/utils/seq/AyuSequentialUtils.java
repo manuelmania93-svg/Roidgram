@@ -113,6 +113,8 @@ public abstract class AyuSequentialUtils {
         public int localId;
         public int serverId;
         public long confirmedAt;
+        public boolean uploadWaitExpired;
+        public boolean deliveryWaitExpired;
     }
 
     public static int dispatchSendSync(int currentAccount, long targetDialogId, String uploadPath, boolean waitForMessage, boolean waitForUpload, DispatchAction action) {
@@ -192,6 +194,7 @@ public abstract class AyuSequentialUtils {
                 uploadWaiter.setMessageId(messageWaiter.sendingId);
             }
             uploadWaiter.await();
+            if (receipt != null) receipt.uploadWaitExpired = uploadWaiter.isTimedOut();
         }
         if (aborted.get()) {
             return SEND_UNCERTAIN;
@@ -207,6 +210,7 @@ public abstract class AyuSequentialUtils {
         }
         if (result == SEND_CONFIRMED && messageWaiter != null) {
             messageWaiter.await();
+            if (receipt != null) receipt.deliveryWaitExpired = messageWaiter.isTimedOut();
             if (messageWaiter.hasFailed()) {
                 result = messageWaiter.isTimedOut() ? SEND_UNCERTAIN : SEND_FAILED;
             }

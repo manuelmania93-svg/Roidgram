@@ -178,6 +178,7 @@ public class LockedTransferRunner {
 
     // v4.55: while a run is active, polls the current item's source-download progress
     // (ImageLoader's live download progress) so the card can show "Downloading from source".
+    private static String lastShownAlbumDiagnostic;
     private static final Runnable itemTicker = new Runnable() {
         @Override
         public void run() {
@@ -185,6 +186,11 @@ public class LockedTransferRunner {
                 return;
             }
             updateActiveItemProgress();
+            String diagnostic = albumDiagnostic(current);
+            if (!java.util.Objects.equals(lastShownAlbumDiagnostic, diagnostic)) {
+                lastShownAlbumDiagnostic = diagnostic;
+                changed();
+            }
             AndroidUtilities.runOnUIThread(this, 800);
         }
     };
@@ -653,6 +659,13 @@ public class LockedTransferRunner {
 
     private static org.telegram.messenger.NotificationCenter.NotificationCenterDelegate uploadDelegate;
 
+    public static String albumDiagnostic(LockedTransferJob job) {
+        if (job == null) return null;
+        AyuForward running = current == job ? forward : null;
+        AlbumStageEvidence probe = running == null ? null : running.albumStage;
+        return probe == null ? job.lastAlbumDiagnostic : probe.summary();
+    }
+
     public static boolean isRunning() {
         return current != null;
     }
@@ -901,6 +914,7 @@ public class LockedTransferRunner {
             public void onItemStart(MessageObject m) {
                 if (forward != null) {
                     forward.lastReceipt = null;
+                    forward.albumStage = null;
                 }
                 activeItemId = m.getId();
                 // v4.65: album position of this item (albums are always batched whole, so the
@@ -938,6 +952,8 @@ public class LockedTransferRunner {
             @Override
             public void onItemDone(MessageObject m, int result) {
                 activeItemId = 0;
+                AlbumStageEvidence observed = forward == null ? null : forward.albumStage;
+                if (observed != null) job.lastAlbumDiagnostic = observed.summary();
                 boolean sent = result == com.radolyn.ayugram.utils.seq.AyuSequentialUtils.SEND_CONFIRMED;
                 if (sent && forward != null && forward.lastReceipt != null) {
                     job.noteSent(m.getId(), forward.lastReceipt.serverId, forward.lastReceipt.confirmedAt);

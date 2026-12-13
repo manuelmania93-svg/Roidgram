@@ -95,6 +95,7 @@ public class LockedTransferStore {
                 j.title = o.optString("title", "");
                 j.createdAt = o.optLong("created");
                 j.lastError = o.optString("error", null);
+                j.lastAlbumDiagnostic = o.optString("albumDiagnostic", null);
                 JSONArray ids = o.getJSONArray("ids");
                 String st = o.getString("states");
                 // v4.55: per-item display labels; absent on pre-v4.55 jobs.
@@ -190,6 +191,7 @@ public class LockedTransferStore {
                 o.put("project", j.project);
                 o.put("title", j.title);
                 o.put("created", j.createdAt);
+                if (j.lastAlbumDiagnostic != null) o.put("albumDiagnostic", j.lastAlbumDiagnostic);
                 if (j.lastError != null) {
                     o.put("error", j.lastError);
                 }

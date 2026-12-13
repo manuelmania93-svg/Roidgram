@@ -667,6 +667,10 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
         }
         // v4.62: per-item delivery verification - each confirmed file with its target-chat
         // message id and ack time. The count must match real arrivals; this is the proof.
+        String diagnostic = LockedTransferRunner.albumDiagnostic(j);
+        if (diagnostic != null) {
+            c.addView(text(diagnostic, false, false));
+        }
         if (!j.sentReceipts.isEmpty()) {
             c.addView(text("Verified delivered: " + j.sentReceipts.size(), true, false));
             int shown = 0;

@@ -35,6 +35,7 @@ public class LockedTransferJob {
     public String title = "";
     public long createdAt;
     public String lastError;
+    public volatile String lastAlbumDiagnostic;
     // Part-level resume for one split item: which message, how many parts, per-part state
     // (P pending, S sent, F failed). Survives app restarts; the split files stay in the cache.
     public int splitMsgId;

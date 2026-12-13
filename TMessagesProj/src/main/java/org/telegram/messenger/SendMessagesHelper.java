@@ -8,6 +8,7 @@
 
 package org.telegram.messenger;
 
+import com.radolyn.ayugram.transfer.AlbumStageEvidence;
 import com.radolyn.ayugram.transfer.BulkForwardAudit;
 import android.annotation.SuppressLint;
 import android.content.ClipDescription;
@@ -1138,6 +1139,8 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                                 if (media.file == null) {
                                     media.file = file;
                                     MessageObject messageObject = (MessageObject) message.extraHashMap.get(location + "_i");
+                                    AlbumStageEvidence stage = albumStage(messageObject);
+                                    if (stage != null && file != null) stage.uploaded(currentAccount, getUserConfig().getClientUserId());
                                     int index = message.messageObjects.indexOf(messageObject);
                                     if (message.extraHashMap.containsKey(location + "_t")) {
                                         message.photoSize = (TLRPC.PhotoSize) message.extraHashMap.get(location + "_t");
@@ -1198,6 +1201,10 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                                     uploadMultiMedia(message, media, null, location);
                                 }
                             } else {
+                                if (media instanceof TLRPC.TL_inputMediaUploadedPhoto && media.file == null && file != null) {
+                                    AlbumStageEvidence stage = albumStage((MessageObject) message.extraHashMap.get(location + "_i"));
+                                    if (stage != null) stage.uploaded(currentAccount, getUserConfig().getClientUserId());
+                                }
                                 media.file = file;
                                 uploadMultiMedia(message, media, null, location);
                             }
@@ -6250,6 +6257,12 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                 isFinalGroupMedia = params.get("final") != null;
             }
 
+            AlbumStageEvidence albumStage = sendMessageParams.albumStage;
+            if (groupId != 0 && albumStage != null && albumStage.staged(currentAccount, myId, peer,
+                    replyToTopMsg != null ? replyToTopMsg.getId() : 0)) {
+                observedAlbumStages.put(newMsg, albumStage);
+            }
+
             if (!((params != null && params.containsKey("fwd_id")) || MessageObject.isForwardedMessage(newMsg)) && canUsePangu) {
                 kotlin.Pair<String, ArrayList<TLRPC.MessageEntity>> pair;
                 if (caption != null) {
@@ -8726,6 +8739,12 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             return;
         }
 
+        if (request instanceof TLRPC.TL_messages_sendMultiMedia) {
+            for (MessageObject obj : msgObjs) {
+                AlbumStageEvidence stage = albumStage(obj);
+                if (stage != null) stage.requested(currentAccount, getUserConfig().getClientUserId());
+            }
+        }
         getConnectionsManager().sendRequest(request, (response, error) -> {
             if (error != null && FileRefController.isFileRefError(error.text)) {
                 final int fileRefIndex = FileRefController.getFileRefErrorIndex(error.text);
@@ -8914,6 +8933,22 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                         if (id != null) {
                             TLRPC.Message message = newMessages.get(id);
                             if (message != null) {
+                                if (request instanceof TLRPC.TL_messages_sendMultiMedia && !scheduled && !currentSchedule) {
+                                    AlbumStageEvidence stage = albumStage(msgObj);
+                                    if (stage != null) {
+                                        long actualPeer = DialogObject.getPeerDialogId(message.peer_id);
+                                        long owner = getUserConfig().getClientUserId();
+                                        int actualTopic = ChatObject.isForum(currentAccount, actualPeer)
+                                                ? (int) MessageObject.getTopicId(currentAccount, message, true) : 0;
+                                        TLRPC.Peer originalPeer = newMsgObj.peer_id;
+                                        if (message.out && message.id == id && originalPeer != null && message.peer_id != null
+                                                && originalPeer.user_id == message.peer_id.user_id
+                                                && originalPeer.chat_id == message.peer_id.chat_id
+                                                && originalPeer.channel_id == message.peer_id.channel_id) {
+                                            stage.confirmed(currentAccount, owner, actualPeer, actualTopic, id);
+                                        }
+                                    }
+                                }
                                 MessageObject.getDialogId(message);
                                 sentMessages.add(message);
                                 if ((message.flags & 33554432) != 0) {
@@ -13326,7 +13361,16 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         }).start();
     }
 
+    // Attached only to an explicitly observed local attempt, never serialized or sent.
+    private final java.util.Map<TLRPC.Message, AlbumStageEvidence> observedAlbumStages =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
+    private AlbumStageEvidence albumStage(MessageObject message) {
+        return message == null ? null : observedAlbumStages.get(message.messageOwner);
+    }
+
     public static class SendMessageParams {
+        public AlbumStageEvidence albumStage;
         public String message;
         public String caption;
         public TLRPC.MessageMedia location;

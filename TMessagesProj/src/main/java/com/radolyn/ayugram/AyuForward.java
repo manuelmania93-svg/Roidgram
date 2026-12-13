@@ -1164,6 +1164,7 @@ public class AyuForward {
 
     /** v4.62: receipt of the last confirmed send on this forward run (serial loop = race-free). */
     public volatile AyuSequentialUtils.SendReceipt lastReceipt;
+    public volatile com.radolyn.ayugram.transfer.AlbumStageEvidence albumStage;
     /** v4.66: the last item's failure came with per-item flood evidence (its exact message
      *  id or upload path was rate-limit-rejected) - the only case the runner auto-retries. */
     public volatile boolean lastItemFloodRejected;
@@ -1174,9 +1175,17 @@ public class AyuForward {
         }
         applySendContext(params, payStars);
         String effectiveUploadPath = !TextUtils.isEmpty(uploadTrackingPath) ? uploadTrackingPath : params.path;
+        com.radolyn.ayugram.transfer.AlbumStageEvidence observed = null;
+        if (transferOwner > 0 && params.params != null && params.params.containsKey("groupId")) {
+            observed = new com.radolyn.ayugram.transfer.AlbumStageEvidence(currentAccount, transferOwner,
+                    targetDialogId, params.replyToTopMsg != null ? params.replyToTopMsg.getId() : 0);
+            params.albumStage = observed;
+            albumStage = observed;
+        }
         AyuSequentialUtils.SendReceipt receipt = new AyuSequentialUtils.SendReceipt();
         int res = AyuSequentialUtils.dispatchSendSync(currentAccount, targetDialogId, effectiveUploadPath, waitForMessage, waitForUpload && !TextUtils.isEmpty(effectiveUploadPath), () -> dispatchForTransferOwner(() ->
                 SendMessagesHelper.getInstance(currentAccount).sendMessage(params)), receipt, () -> stopRequested || disposed || !transferOwnerActive());
+        if (observed != null) observed.ended(receipt.uploadWaitExpired, receipt.deliveryWaitExpired);
         if (res == AyuSequentialUtils.SEND_CONFIRMED) {
             lastReceipt = receipt;
         }
