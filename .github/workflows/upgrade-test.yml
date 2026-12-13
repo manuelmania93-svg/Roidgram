@@ -1,4 +1,4 @@
-name: Roidgram v4.71 candidate install-over proof
+name: Roidgram v4.72 candidate install-over proof
 on: workflow_dispatch
 permissions:
   contents: read
@@ -32,11 +32,11 @@ jobs:
       - name: Download and verify predecessor and candidate
         run: |
           set -euxo pipefail
-          gh release download v13.1.1-albumdiag-v470-test -R "$GITHUB_REPOSITORY" --pattern "Roidgram-v4.70-$APK_KIND.apk" --dir /tmp
-          gh run download 49114718006 -R "$GITHUB_REPOSITORY" -n roidgram-staging -D /tmp/candidate
+          gh release download v13.1.1-delivery-hold-v471-test -R "$GITHUB_REPOSITORY" --pattern "Roidgram-v4.71-$APK_KIND.apk" --dir /tmp
+          gh run download 49140353773 -R "$GITHUB_REPOSITORY" -n roidgram-staging -D /tmp/candidate
           abi="$APK_KIND"
           if [ "$abi" = arm64 ]; then abi=arm64-v8a; fi
-          cp "/tmp/candidate/NagramXF-v13.1.1(1469)-normal-$abi.apk" "/tmp/Roidgram-v4.71-$APK_KIND.apk"
+          cp "/tmp/candidate/NagramXF-v13.1.1(1470)-normal-$abi.apk" "/tmp/Roidgram-v4.72-$APK_KIND.apk"
           for apk in /tmp/Roidgram-v4.*.apk; do
             sha256sum "$apk"
             unzip -tq "$apk"
@@ -55,10 +55,10 @@ jobs:
           target: google_apis
           arch: ${{ matrix.arch }}
           emulator-options: '-no-snapshot -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect'
-          script: bash ci/v471-install-over.sh
+          script: bash ci/v472-install-over.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: install-proof-${{ matrix.abi }}
-          path: /tmp/v471-install.log
+          path: /tmp/v472-install.log
           if-no-files-found: warn
