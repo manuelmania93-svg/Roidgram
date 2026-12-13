@@ -3676,6 +3676,8 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                                 audit.source, audit.target, audit.topic, req);
                         getConnectionsManager().sendRequest(req, (response, error) -> {
                             if (audited && error == null) BulkForwardAudit.received(audit.key, currentAccount, req, response);
+                            if (audited && error != null) BulkForwardAudit.nativeWait(true, audit.key, currentAccount,
+                                    audit.source, req.id, error.text, System.currentTimeMillis());
                             if (chunkDone != null && error != null && error.text != null && error.text.startsWith("FLOOD_WAIT_")) {
                                 int waitSec = Utilities.parseInt(error.text.substring("FLOOD_WAIT_".length()));
                                 final int waitFinal = Math.max(1, waitSec);

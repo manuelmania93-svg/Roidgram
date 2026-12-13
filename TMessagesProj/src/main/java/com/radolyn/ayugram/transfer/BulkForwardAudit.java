@@ -231,6 +231,70 @@ public final class BulkForwardAudit {
         append(key, RECEIPT, req.id, req.random_id, map);
     }
 
+    // Scope check for diagnostics only. Never use the fork's presentation settings as permission.
+    private static boolean knownPermittedPeer(Run run, long peer, int kind) {
+        MessagesController controller = MessagesController.getInstance(run.account);
+        if (kind == TransferPeerBinding.USER) {
+            if (peer == run.owner) return true;
+            TLRPC.UserFull user = controller.getUserFull(peer);
+            return user != null && !user.noforwards_peer_enabled && !user.noforwards_my_enabled;
+        }
+        if (kind != TransferPeerBinding.GROUP && kind != TransferPeerBinding.CHANNEL) return false;
+        TLRPC.Chat chat = controller.getChat(-peer);
+        return chat != null && dialogKind(run.account, peer) == kind
+                && chat.migrated_to == null && !chat.noforwards
+                && (chat.banned_rights == null || !chat.banned_rights.view_messages);
+    }
+
+    public static void nativeWait(boolean auditedNative, String key, int account, long source,
+                                  List<Integer> requestIds, String error, long receivedAt) {
+        if (!auditedNative || key == null || error == null || requestIds.isEmpty()
+                || !(error.startsWith("FLOOD_WAIT_") || error.startsWith("SLOWMODE_WAIT_"))) return;
+        final int firstId = requestIds.get(0), size = requestIds.size();
+        Utilities.globalQueue.postRunnable(() -> {
+            Run run = read(key, false);
+            if (run == null || run.account != account || run.source != source || !stillOnOriginalAccount(run)) return;
+            int ordinal = 0;
+            for (int i = 0; i < run.selected.length; i++) {
+                if (run.selected[i] == firstId) { ordinal = i + 1; break; }
+            }
+            String event = BulkForwardWaitEvidence.event(true, knownPermittedPeer(run, run.source, run.sourceKind)
+                    && knownPermittedPeer(run, run.target, run.targetKind), error, ordinal, size, receivedAt);
+            if (event == null) return;
+            synchronized (LOCK) {
+                File file = new File(dir(), key + ".native-waits");
+                if (file.length() >= 32768) return;
+                try (Writer writer = new OutputStreamWriter(new FileOutputStream(file, true), java.nio.charset.StandardCharsets.UTF_8)) {
+                    writer.write(event + "\n");
+                } catch (IOException ignored) {
+                    // Do not change or invalidate the existing forwarding audit if logging fails.
+                }
+            }
+        });
+    }
+
+    public static void nativeWaitSummary(Run run, Utilities.Callback<String> done) {
+        Utilities.globalQueue.postRunnable(() -> {
+            StringBuilder text = new StringBuilder();
+            if (stillOnOriginalAccount(run)) {
+                synchronized (LOCK) {
+                    File file = new File(dir(), run.key + ".native-waits");
+                    if (file.isFile()) {
+                        try (BufferedReader in = new BufferedReader(new InputStreamReader(new FileInputStream(file), java.nio.charset.StandardCharsets.UTF_8))) {
+                            String row;
+                            while ((row = in.readLine()) != null && text.length() < 32768) text.append(row).append('\n');
+                            if (file.length() >= 32768) text.append("Log limit reached; later events may not be shown.");
+                        } catch (IOException ignored) {
+                            text.append("Local wait history could not be read completely.");
+                        }
+                    }
+                }
+            }
+            String result = text.length() == 0 ? BulkForwardWaitEvidence.NONE : text.toString();
+            AndroidUtilities.runOnUIThread(() -> { if (stillOnOriginalAccount(run)) done.run(result); });
+        });
+    }
+
     public static void runs(int account, long source, Utilities.Callback<ArrayList<Run>> done) {
         Utilities.globalQueue.postRunnable(() -> {
             ArrayList<Run> runs = new ArrayList<>();

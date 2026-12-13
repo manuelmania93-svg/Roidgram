@@ -8158,10 +8158,21 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
                             + (run.topic > 0 ? "/" + run.topic : "");
                 }
                 b.setItems(labels, (d, which) -> {
-                    android.widget.Toast.makeText(ctx, "Checking saved destination receipts. Nothing will be sent.", android.widget.Toast.LENGTH_SHORT).show();
-                    BulkForwardAudit.reconcile(runs.get(which).key, report -> {
-                        if (report != null) showReconcileReport(report, 0);
-                        else android.widget.Toast.makeText(ctx, "Run unavailable on the active account.", android.widget.Toast.LENGTH_SHORT).show();
+                    BulkForwardAudit.Run run = runs.get(which);
+                    BulkForwardAudit.nativeWaitSummary(run, waitText -> {
+                        if (getContext() == null) return;
+                        AlertDialog.Builder summary = new AlertDialog.Builder(ctx, resourcesProvider);
+                        summary.setTitle("Native bulk Forward rate limits");
+                        summary.setMessage(waitText + "\n\nOnly explicit responses from covered native sends are recorded. Not a history for restricted transfers or older runs.");
+                        summary.setNegativeButton(getString(R.string.Close), null);
+                        summary.setPositiveButton("Check destination receipts", (ignored, button) -> {
+                            android.widget.Toast.makeText(ctx, "Checking saved destination receipts. Nothing will be sent.", android.widget.Toast.LENGTH_SHORT).show();
+                            BulkForwardAudit.reconcile(run.key, report -> {
+                                if (report != null) showReconcileReport(report, 0);
+                                else android.widget.Toast.makeText(ctx, "Run unavailable on the active account.", android.widget.Toast.LENGTH_SHORT).show();
+                            });
+                        });
+                        summary.show();
                     });
                 });
             }

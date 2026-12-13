@@ -1457,6 +1457,8 @@ public class LockedTransferRunner {
                 job.targetDialogId, job.threadId, req);
         ConnectionsManager.getInstance(job.account).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
             if (audited && error == null) BulkForwardAudit.received(job.bulkAuditKey, job.account, req, response);
+            if (audited && error != null) BulkForwardAudit.nativeWait(!job.reupload, job.bulkAuditKey, job.account,
+                    job.sourceDialogId, req.id, error.text, System.currentTimeMillis());
             if (current != job) {
                 return;
             }
