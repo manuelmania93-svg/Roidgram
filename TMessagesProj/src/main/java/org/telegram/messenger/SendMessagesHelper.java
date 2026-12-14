@@ -2704,6 +2704,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         bulkForwardQueued = 0;
         bulkForwardQueueStarted = false;
         bulkForwardMonitored = ids.length - from > 1000;
+        bulkSummaryNativeOnly = true;
         bulkRunBegin(ids.length - from, srcDialog, peer, dedupe != null, dedupe != null ? dedupe.mediaScanned : 0);
         forwardIdsInBatches(srcDialog, ids, from, peer, forwardFromMyName, topMsgId, 0, 0, 0, auditKey);
     }
@@ -2774,6 +2775,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
     // handling). 1000 and below stay on the fire-and-forget path. Re-evaluated per walk
     // entry - a replayed tail shorter than 1000 finishes natively.
     private boolean bulkForwardMonitored;
+    private boolean bulkSummaryNativeOnly;
 
     private static android.os.PowerManager.WakeLock bulkForwardWakeLock;
 
@@ -2874,7 +2876,10 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             final String queueNote = queued > 0 ? " " + queued + " item(s) queued in Locked transfers." : "";
             final int missing = total - sentSoFar - skipped - queued;
             final String finalText;
-            if (missing <= 0) {
+            if (bulkSummaryNativeOnly && BulkForwardAudit.knownPermittedNativeSummary(
+                    auditKey, currentAccount, srcDialog, peer, topMsgId)) {
+                finalText = com.radolyn.ayugram.transfer.NativeBulkSummary.describe(total, sentSoFar, skipped, queued);
+            } else if (missing <= 0) {
                 if (sentSoFar > 0) {
                     finalText = "Done: " + sentSoFar + " forwarded." + skipNote + queueNote;
                 } else if (queued > 0) {
@@ -2951,6 +2956,8 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                 list.add(new MessageObject(currentAccount, m, false, false));
             }
             final String chunkAuditKey = BulkForwardAudit.matchesSelection(auditKey, currentAccount, srcDialog, list) ? auditKey : null;
+            final boolean summaryHasProtectedItem = list.stream().anyMatch(message ->
+                    message.isAyuDeleted() || AyuForward.isUnforwardable(message));
             int chunkSkipped = 0;
             final ArrayList<Integer> auditSkipped = new ArrayList<>();
             if (bulkForwardDedupe != null) {
@@ -2970,7 +2977,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                 BulkForwardAudit.admitted(auditKey, admittedIds);
             }
             final int chunkSkippedFinal = chunkSkipped;
+            final boolean summaryChunkNativeOnly = chunkAuditKey != null && !summaryHasProtectedItem;
             AndroidUtilities.runOnUIThread(() -> {
+                if (!summaryChunkNativeOnly && !res.messages.isEmpty()) bulkSummaryNativeOnly = false;
                 if (list.isEmpty()) {
                     bulkRunNote("chunk " + (from / chunkSize + 1) + ": nothing usable (" + chunkSkippedFinal + " skipped, rest deleted)");
                     AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, to, peer, forwardFromMyName, topMsgId, sentSoFar, restTail, auditKey), bulkForwardChunkDelayMs);

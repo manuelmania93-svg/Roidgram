@@ -246,6 +246,14 @@ public final class BulkForwardAudit {
                 && (chat.banned_rights == null || !chat.banned_rights.view_messages);
     }
 
+    /** Display scope only: unknown or protected peers keep their existing summary. */
+    public static boolean knownPermittedNativeSummary(String key, int account, long source, long target, int topic) {
+        Run run = read(key, false);
+        return run != null && run.account == account && run.source == source && run.target == target
+                && run.topic == topic && stillOnOriginalAccount(run)
+                && knownPermittedPeer(run, source, run.sourceKind) && knownPermittedPeer(run, target, run.targetKind);
+    }
+
     public static void nativeWait(boolean auditedNative, String key, int account, long source,
                                   List<Integer> requestIds, String error, long receivedAt) {
         if (!auditedNative || key == null || error == null || requestIds.isEmpty()
