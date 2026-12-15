@@ -149,27 +149,39 @@ public abstract class AyuSequentialUtils {
      * SEND_UNCERTAIN - never CONFIRMED (the message may still land from the outbox) and
      * never FAILED (nothing was proven lost).
      */
-    public static int dispatchSendSync(int currentAccount, long targetDialogId, String uploadPath, boolean waitForMessage, boolean waitForUpload, DispatchAction action, SendReceipt receipt, java.util.function.BooleanSupplier abort) {
-        DummyMessageWaiter messageWaiter = waitForMessage ? new DummyMessageWaiter(currentAccount) : null;
-        DummyFileUploadWaiter uploadWaiter = waitForUpload && !TextUtils.isEmpty(uploadPath) ? new DummyFileUploadWaiter(currentAccount, uploadPath) : null;
+    /** v4.77: one in-flight send's bound waiters, so an album group can stage every part
+     *  first and await each part's own outcome afterwards, in order. */
+    public static final class PendingSend {
+        public DummyMessageWaiter messageWaiter;
+        public DummyFileUploadWaiter uploadWaiter;
+        public SendReceipt receipt;
+        public java.util.concurrent.atomic.AtomicBoolean aborted;
+    }
+
+    public static PendingSend dispatchSendStart(int currentAccount, long targetDialogId, String uploadPath, boolean waitForMessage, boolean waitForUpload, DispatchAction action, SendReceipt receipt, java.util.function.BooleanSupplier abort) {
+        PendingSend pending = new PendingSend();
+        pending.receipt = receipt;
+        pending.aborted = new java.util.concurrent.atomic.AtomicBoolean(false);
+        pending.messageWaiter = waitForMessage ? new DummyMessageWaiter(currentAccount) : null;
+        pending.uploadWaiter = waitForUpload && !TextUtils.isEmpty(uploadPath) ? new DummyFileUploadWaiter(currentAccount, uploadPath) : null;
         long dialogId = 0L;
         ArrayList<Integer> existingSendingIds = null;
 
-        if (messageWaiter != null) {
+        if (pending.messageWaiter != null) {
             dialogId = resolveDialogId(currentAccount, targetDialogId);
             existingSendingIds = SendMessagesHelper.getInstance(currentAccount).getSendingMessageIds(dialogId);
-            messageWaiter.subscribe();
+            pending.messageWaiter.subscribe();
         }
-        if (uploadWaiter != null) {
-            uploadWaiter.subscribe();
+        if (pending.uploadWaiter != null) {
+            pending.uploadWaiter.subscribe();
         }
 
         AndroidUtilities.runOnUIThread(action::dispatch);
 
-        final java.util.concurrent.atomic.AtomicBoolean aborted = new java.util.concurrent.atomic.AtomicBoolean(false);
         if (abort != null) {
-            final DummyMessageWaiter mw = messageWaiter;
-            final DummyFileUploadWaiter uw = uploadWaiter;
+            final DummyMessageWaiter mw = pending.messageWaiter;
+            final DummyFileUploadWaiter uw = pending.uploadWaiter;
+            final java.util.concurrent.atomic.AtomicBoolean aborted = pending.aborted;
             Thread watchdog = new Thread(() -> {
                 while (true) {
                     boolean upDone = uw == null || uw.isReleased();
@@ -204,17 +216,27 @@ public abstract class AyuSequentialUtils {
             watchdog.start();
         }
 
-        if (messageWaiter != null) {
-            messageWaiter.trySetSendingId(dialogId, existingSendingIds);
+        if (pending.messageWaiter != null) {
+            pending.messageWaiter.trySetSendingId(dialogId, existingSendingIds);
         }
+        if (pending.uploadWaiter != null && pending.messageWaiter != null) {
+            pending.uploadWaiter.setMessageId(pending.messageWaiter.sendingId);
+        }
+        return pending;
+    }
+
+    public static int dispatchSendAwait(PendingSend pending) {
+        if (pending == null) {
+            return SEND_FAILED;
+        }
+        DummyMessageWaiter messageWaiter = pending.messageWaiter;
+        DummyFileUploadWaiter uploadWaiter = pending.uploadWaiter;
+        SendReceipt receipt = pending.receipt;
         if (uploadWaiter != null) {
-            if (messageWaiter != null) {
-                uploadWaiter.setMessageId(messageWaiter.sendingId);
-            }
             uploadWaiter.await();
             if (receipt != null) receipt.uploadWaitExpired = uploadWaiter.isTimedOut();
         }
-        if (aborted.get()) {
+        if (pending.aborted.get()) {
             return SEND_UNCERTAIN;
         }
         // v4.66: the bound local sending id is needed for per-item flood evidence
@@ -239,8 +261,11 @@ public abstract class AyuSequentialUtils {
             receipt.serverMessage = messageWaiter.confirmedMessage;
             receipt.confirmedAt = messageWaiter.confirmedAt;
         }
-
         return result;
+    }
+
+    public static int dispatchSendSync(int currentAccount, long targetDialogId, String uploadPath, boolean waitForMessage, boolean waitForUpload, DispatchAction action, SendReceipt receipt, java.util.function.BooleanSupplier abort) {
+        return dispatchSendAwait(dispatchSendStart(currentAccount, targetDialogId, uploadPath, waitForMessage, waitForUpload, action, receipt, abort));
     }
 
     private static long resolveDialogId(int currentAccount, long targetDialogId) {

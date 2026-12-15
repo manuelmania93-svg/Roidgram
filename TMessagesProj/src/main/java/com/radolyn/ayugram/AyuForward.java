@@ -458,6 +458,18 @@ public class AyuForward {
                 }
 
                 ForwardGroupState groupState = consumeGroupState(messageObject, groupInfos);
+                if (groupState.groupToken != null) {
+                    // v4.77: stage and dispatch the whole album first, then await each part's
+                    // own ack in order. Waiting per part deadlocks the group: Telegram's
+                    // grouped send only assembles once the final part is uploaded.
+                    int groupEnd = forwardAlbumGroup(messages, i, groupInfos, targetDialogId,
+                            hideCaption, notify, scheduleDate, payStars, groupState, taskId, onComplete);
+                    if (groupEnd < 0) {
+                        return;
+                    }
+                    i = groupEnd;
+                    continue;
+                }
                 ItemListener il = itemListener;
                 if (il != null) {
                     il.onItemStart(messageObject);
@@ -488,6 +500,98 @@ public class AyuForward {
             FileLog.e(e);
             failRun(taskId, LocaleController.getString(R.string.ForceForwardFailed), onComplete);
         }
+    }
+
+    /**
+     * v4.77: stage and dispatch every part of an album group, then await each part's own
+     * confirmation in order. Per-part no-ack = not-sent is unchanged: every part keeps its
+     * own bound waiters and its own outcome. Returns the index of the last group part, or
+     * -1 when the run stopped (fail/stop already handled inside).
+     */
+    private int forwardAlbumGroup(ArrayList<MessageObject> messages, int first, LongSparseArray<ForwardGroupInfo> groupInfos,
+                                  long targetDialogId, boolean hideCaption, boolean notify, int scheduleDate, long payStars,
+                                  ForwardGroupState firstState, long taskId, CompletionCallback onComplete) {
+        long groupId = messages.get(first).getGroupId();
+        ArrayList<MessageObject> parts = new ArrayList<>();
+        ArrayList<ForwardGroupState> states = new ArrayList<>();
+        parts.add(messages.get(first));
+        states.add(firstState);
+        int j = first + 1;
+        while (j < messages.size()) {
+            MessageObject next = messages.get(j);
+            if (next == null || next.messageOwner == null || next.getGroupId() != groupId) {
+                break;
+            }
+            parts.add(next);
+            states.add(consumeGroupState(next, groupInfos));
+            j++;
+        }
+        final int total = parts.size();
+
+        // Stage every part: Telegram assembles the album's grouped send only once the final
+        // part is uploaded, so no part may wait for its ack before the rest are dispatched.
+        ArrayList<PendingDispatch> pending = new ArrayList<>();
+        for (int k = 0; k < total; k++) {
+            if (!ensureTaskCanProceed(taskId, onComplete)) {
+                return -1;
+            }
+            MessageObject part = parts.get(k);
+            ItemListener il = itemListener;
+            if (il != null) {
+                il.onItemStart(part);
+            }
+            com.radolyn.ayugram.transfer.LockedTransferRunner.setStageStatus("Staging album part " + (k + 1) + "/" + total + "...");
+            groupDispatchCollector = new ArrayList<>();
+            boolean dispatched = forwardSingleMessage(part, targetDialogId, hideCaption, notify, scheduleDate, k == 0 ? payStars : 0, states.get(k));
+            ArrayList<PendingDispatch> staged = groupDispatchCollector;
+            groupDispatchCollector = null;
+            PendingDispatch pd;
+            if (!staged.isEmpty()) {
+                pd = staged.get(0);
+            } else {
+                // Resolved synchronously (missing file, split sub-flow, unsupported media):
+                // keep its real outcome instead of a staged handle.
+                pd = new PendingDispatch();
+                pd.preResolved = true;
+                pd.preResult = dispatched ? AyuSequentialUtils.SEND_CONFIRMED : lastItemResult;
+            }
+            pending.add(pd);
+            if (stopRequested || disposed) {
+                break;
+            }
+        }
+
+        // Await each part's own confirmation in order; every part is accounted even when an
+        // earlier part goes uncertain, because already-dispatched parts may still land.
+        boolean anyUncertain = false;
+        int confirmedCount = 0;
+        for (int k = 0; k < pending.size(); k++) {
+            MessageObject part = parts.get(k);
+            PendingDispatch pd = pending.get(k);
+            com.radolyn.ayugram.transfer.LockedTransferRunner.setStageStatus("Waiting for album confirmations: " + confirmedCount + "/" + total);
+            if (pd.observed != null) {
+                albumStage = pd.observed;
+            }
+            int res = dispatchParamsAwait(pd);
+            ItemListener il = itemListener;
+            if (il != null) {
+                il.onItemDone(part, res);
+            }
+            if (res == AyuSequentialUtils.SEND_CONFIRMED) {
+                confirmedCount++;
+                onMessageSent();
+            } else {
+                onMessageSkipped();
+                if (res == AyuSequentialUtils.SEND_UNCERTAIN) {
+                    anyUncertain = true;
+                }
+            }
+        }
+        if (anyUncertain) {
+            failRun(taskId, "Delivery could not be confirmed for at least one album item. Uncertain items may still arrive - check the chat, then Resend uncertain.", onComplete);
+            return -1;
+        }
+        return j - 1;
     }
 
     private boolean forwardSingleMessage(MessageObject messageObject, long targetDialogId, boolean hideCaption, boolean notify, int scheduleDate, long payStars, ForwardGroupState groupState) {
@@ -836,6 +940,28 @@ public class AyuForward {
             if (compressed && params != null && params.document != null) {
                 params.document.mime_type = "video/mp4";
             }
+            if (groupDispatchCollector != null) {
+                // v4.77 album staging: dispatch now, confirm at group-await time. The resume
+                // copy and the caption follow-up wait for this part's real ack.
+                PendingDispatch staged = dispatchParamsStart(params, file.getAbsolutePath(), targetDialogId, payStars, waitForMessage, waitForUpload);
+                if (staged != null) {
+                    final String keepPath = compressedKeepPath;
+                    final boolean captionFollowUp = captionTooLong;
+                    final String followUpText = effectiveText;
+                    staged.onConfirmed = () -> {
+                        if (keepPath != null) {
+                            keepForResume.remove(keepPath);
+                        }
+                        if (captionFollowUp) {
+                            updateForwardingState("Sending the full caption as a text message...");
+                            sendTextSync(messageObject, followUpText, targetDialogId, notify, scheduleDate, payStars);
+                        }
+                    };
+                    return true;
+                }
+                lastItemResult = AyuSequentialUtils.SEND_FAILED;
+                return false;
+            }
             int sendRes = dispatchParamsSync(params, file.getAbsolutePath(), targetDialogId, payStars, waitForMessage, waitForUpload);
             if (sendRes == AyuSequentialUtils.SEND_CONFIRMED) {
                 if (compressedKeepPath != null) {
@@ -881,6 +1007,14 @@ public class AyuForward {
                     hasMediaSpoilers,
                     invertMedia
             );
+            if (groupDispatchCollector != null) {
+                PendingDispatch staged = dispatchParamsStart(params, resolvePhotoUploadTrackingPath(params.photo), targetDialogId, payStars, waitForMessage, waitForUpload);
+                if (staged != null) {
+                    return true;
+                }
+                lastItemResult = AyuSequentialUtils.SEND_FAILED;
+                return false;
+            }
             int photoRes = dispatchParamsSync(params, resolvePhotoUploadTrackingPath(params.photo), targetDialogId, payStars, waitForMessage, waitForUpload);
             lastItemResult = photoRes;
             return photoRes == AyuSequentialUtils.SEND_CONFIRMED;
@@ -1166,13 +1300,32 @@ public class AyuForward {
     public volatile AyuSequentialUtils.SendReceipt lastReceipt;
     public volatile boolean lastReceiptForDispatch;
     public volatile com.radolyn.ayugram.transfer.AlbumStageEvidence albumStage;
+
+    /** v4.77: one staged album part awaiting its own confirmation. */
+    private static final class PendingDispatch {
+        AyuSequentialUtils.PendingSend handle;
+        AyuSequentialUtils.SendReceipt receipt;
+        com.radolyn.ayugram.transfer.AlbumStageEvidence observed;
+        String uploadPath;
+        Runnable onConfirmed;
+        boolean preResolved;
+        int preResult;
+    }
+
+    /** v4.77: while an album group is staged, grouped dispatches collect here instead of
+     *  blocking, so the whole group is sent before any per-part ack is awaited. */
+    private ArrayList<PendingDispatch> groupDispatchCollector;
     /** v4.66: the last item's failure came with per-item flood evidence (its exact message
      *  id or upload path was rate-limit-rejected) - the only case the runner auto-retries. */
     public volatile boolean lastItemFloodRejected;
 
     private int dispatchParamsSync(SendMessagesHelper.SendMessageParams params, String uploadTrackingPath, long targetDialogId, long payStars, boolean waitForMessage, boolean waitForUpload) {
+        return dispatchParamsAwait(dispatchParamsStart(params, uploadTrackingPath, targetDialogId, payStars, waitForMessage, waitForUpload));
+    }
+
+    private PendingDispatch dispatchParamsStart(SendMessagesHelper.SendMessageParams params, String uploadTrackingPath, long targetDialogId, long payStars, boolean waitForMessage, boolean waitForUpload) {
         if (params == null) {
-            return AyuSequentialUtils.SEND_FAILED;
+            return null;
         }
         applySendContext(params, payStars);
         String effectiveUploadPath = !TextUtils.isEmpty(uploadTrackingPath) ? uploadTrackingPath : params.path;
@@ -1183,10 +1336,30 @@ public class AyuForward {
             params.albumStage = observed;
             albumStage = observed;
         }
-        AyuSequentialUtils.SendReceipt receipt = new AyuSequentialUtils.SendReceipt();
-        int res = AyuSequentialUtils.dispatchSendSync(currentAccount, targetDialogId, effectiveUploadPath, waitForMessage, waitForUpload && !TextUtils.isEmpty(effectiveUploadPath), () -> dispatchForTransferOwner(() ->
-                SendMessagesHelper.getInstance(currentAccount).sendMessage(params)), receipt, () -> stopRequested || disposed || !transferOwnerActive());
-        if (observed != null) observed.ended(receipt.uploadWaitExpired, receipt.deliveryWaitExpired);
+        PendingDispatch pending = new PendingDispatch();
+        pending.observed = observed;
+        pending.uploadPath = effectiveUploadPath;
+        pending.receipt = new AyuSequentialUtils.SendReceipt();
+        pending.handle = AyuSequentialUtils.dispatchSendStart(currentAccount, targetDialogId, effectiveUploadPath, waitForMessage, waitForUpload && !TextUtils.isEmpty(effectiveUploadPath), () -> dispatchForTransferOwner(() ->
+                SendMessagesHelper.getInstance(currentAccount).sendMessage(params)), pending.receipt, () -> stopRequested || disposed || !transferOwnerActive());
+        // v4.77: only album-grouped dispatches collect for a deferred await; every other
+        // send keeps its existing blocking dispatchSendSync behavior.
+        if (groupDispatchCollector != null && params.params != null && params.params.containsKey("groupId")) {
+            groupDispatchCollector.add(pending);
+        }
+        return pending;
+    }
+
+    private int dispatchParamsAwait(PendingDispatch pending) {
+        if (pending == null) {
+            return AyuSequentialUtils.SEND_FAILED;
+        }
+        if (pending.preResolved) {
+            return pending.preResult;
+        }
+        AyuSequentialUtils.SendReceipt receipt = pending.receipt;
+        int res = AyuSequentialUtils.dispatchSendAwait(pending.handle);
+        if (pending.observed != null) pending.observed.ended(receipt.uploadWaitExpired, receipt.deliveryWaitExpired);
         if (res == AyuSequentialUtils.SEND_CONFIRMED && !lastReceiptForDispatch) {
             lastReceipt = receipt;
             lastReceiptForDispatch = true;
@@ -1194,7 +1367,10 @@ public class AyuForward {
         // v4.66: per-item proof, not account-level timing: only THIS item's bound message id
         // or upload file being rate-limit-rejected counts (consumed once, serial loop).
         lastItemFloodRejected = res == AyuSequentialUtils.SEND_FAILED
-                && com.radolyn.ayugram.transfer.FloodWaitTracker.consumeRejected(currentAccount, receipt.localId, effectiveUploadPath);
+                && com.radolyn.ayugram.transfer.FloodWaitTracker.consumeRejected(currentAccount, receipt.localId, pending.uploadPath);
+        if (res == AyuSequentialUtils.SEND_CONFIRMED && pending.onConfirmed != null) {
+            pending.onConfirmed.run();
+        }
         return res;
     }
 
