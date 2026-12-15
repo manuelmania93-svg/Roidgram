@@ -1,25 +1,51 @@
-name: Roidgram upgrade test (release assets)
-on:
-  workflow_dispatch:
-  push:
-    branches: [feat/select-all-v38]
-    paths: ['ci/roidgram-upgrade.sh']
+name: Roidgram v4.78 candidate install-over proof
+on: workflow_dispatch
+permissions:
+  contents: read
+  actions: read
 jobs:
-  upgrade:
-    runs-on: ubuntu-24.04
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            abi: arm64
+          - runner: ubuntu-24.04
+            arch: x86_64
+            abi: universal
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      APK_KIND: ${{ matrix.abi }}
     steps:
       - uses: actions/checkout@v4
-      - name: Download released APKs
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools build-tools;35.0.0'
+      - name: Download and verify predecessor and candidate
         run: |
-          B=https://github.com/manuelmania93-svg/Roidgram/releases/download
-          curl -sfL -o /tmp/v36-universal.apk $B/v13.1.1-selectall-v36-test/Roidgram-13.1.1-selectall-v36.apk
-          curl -sfL -o /tmp/v36-arm64.apk $B/v13.1.1-selectall-v36-test/Roidgram-13.1.1-selectall-v36-arm64.apk
-          curl -sfL -o /tmp/v37-arm64.apk $B/v13.1.1-selectall-v37-test/Roidgram-13.1.1-selectall-v37-arm64.apk
-          curl -sfL -o /tmp/v38-universal.apk $B/v13.1.1-selectall-v38-test/Roidgram-13.1.1-selectall-v38.apk
-          curl -sfL -o /tmp/v38-arm64.apk $B/v13.1.1-selectall-v38-test/Roidgram-13.1.1-selectall-v38-arm64.apk
-          ls -l /tmp/*.apk; sha256sum /tmp/*.apk
+          set -euxo pipefail
+          gh release download v13.1.1-album-dispatch-v477-test -R "$GITHUB_REPOSITORY" --pattern "Roidgram-v4.77-$APK_KIND.apk" --dir /tmp
+          gh run download 49560845000 -R "$GITHUB_REPOSITORY" -n roidgram-staging -D /tmp/candidate
+          abi="$APK_KIND"
+          if [ "$abi" = arm64 ]; then abi=arm64-v8a; fi
+          cp "/tmp/candidate/NagramXF-v13.1.1(1476)-normal-$abi.apk" "/tmp/Roidgram-v4.78-$APK_KIND.apk"
+          for apk in /tmp/Roidgram-v4.*.apk; do
+            sha256sum "$apk"
+            unzip -tq "$apk"
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk" | tee /tmp/signing.txt
+            grep -F 'certificate SHA-256 digest: 6b718bd63aff2c39974ff0bcfbfd9ef315e2af4026c90062020beb1dc1880a0f' /tmp/signing.txt
+          done
       - name: Enable KVM
         run: |
+          test -e /dev/kvm
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
@@ -27,12 +53,12 @@ jobs:
         with:
           api-level: 35
           target: google_apis
-          arch: x86_64
-          script: bash $GITHUB_WORKSPACE/ci/roidgram-upgrade.sh
+          arch: ${{ matrix.arch }}
+          emulator-options: '-no-snapshot -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect'
+          script: bash ci/v478-install-over.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: upgrade-report
-          path: |
-            /tmp/upgrade-report.txt
-            /tmp/upgrade-logcat.txt
+          name: install-proof-${{ matrix.abi }}
+          path: /tmp/v478-install.log
+          if-no-files-found: warn
