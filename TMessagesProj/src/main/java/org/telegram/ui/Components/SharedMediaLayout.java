@@ -1,6 +1,7 @@
 package org.telegram.ui.Components;
 
 import com.radolyn.ayugram.transfer.BulkForwardAudit;
+import com.radolyn.ayugram.transfer.LocalFileEvidence;
 import static org.telegram.messenger.AndroidUtilities.dp;
 import static org.telegram.messenger.AndroidUtilities.dpf2;
 import static org.telegram.messenger.AndroidUtilities.lerp;
@@ -8172,6 +8173,7 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
                                 else android.widget.Toast.makeText(ctx, "Run unavailable on the active account.", android.widget.Toast.LENGTH_SHORT).show();
                             });
                         });
+                        summary.setNeutralButton("Check local files", (ignored, button) -> startLocalFilesCheck(run));
                         summary.show();
                     });
                 });
@@ -8179,6 +8181,102 @@ public class SharedMediaLayout extends FrameLayout implements NotificationCenter
             b.setNegativeButton(getString(R.string.Close), null);
             b.show();
         });
+    }
+
+    public static final int REQUEST_LOCAL_FILES_CHECK = 1475;
+    private String pendingLocalFilesRunKey;
+
+    // v4.75: read-only local-files check for one saved permitted run. The user picks the
+    // original files; only names and sizes are compared. Local availability never proves
+    // destination delivery and never skips, resends or marks anything.
+    private void startLocalFilesCheck(BulkForwardAudit.Run run) {
+        android.content.Context ctx = getContext();
+        if (ctx == null || !BulkForwardAudit.stillOnOriginalAccount(run)) return;
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx, resourcesProvider);
+        b.setTitle("Local files check");
+        b.setMessage("Pick the original files you saved from this selection. Roidgram compares each item's file name and size with the files you pick, and reads nothing else.\n\nA local file only proves a copy exists on this device. It never proves the destination received it. Nothing is skipped, resent or marked sent.");
+        b.setPositiveButton("Choose files", (d, w) -> {
+            android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            intent.putExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE, true);
+            pendingLocalFilesRunKey = run.key;
+            try {
+                profileActivity.startActivityForResult(intent, REQUEST_LOCAL_FILES_CHECK);
+            } catch (Throwable t) {
+                pendingLocalFilesRunKey = null;
+                android.widget.Toast.makeText(ctx, "No file picker available.", android.widget.Toast.LENGTH_SHORT).show();
+            }
+        });
+        b.setNegativeButton(getString(R.string.Close), null);
+        b.show();
+    }
+
+    public void onActivityResult(int requestCode, int resultCode, android.content.Intent data) {
+        if (requestCode != REQUEST_LOCAL_FILES_CHECK) return;
+        final String key = pendingLocalFilesRunKey;
+        pendingLocalFilesRunKey = null;
+        android.content.Context ctx = getContext();
+        if (ctx == null || key == null || resultCode != Activity.RESULT_OK || data == null) return;
+        java.util.LinkedHashSet<android.net.Uri> uris = new java.util.LinkedHashSet<>();
+        if (data.getClipData() != null) {
+            for (int i = 0; i < data.getClipData().getItemCount(); i++) {
+                android.net.Uri uri = data.getClipData().getItemAt(i).getUri();
+                if (uri != null) uris.add(uri);
+            }
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+        ArrayList<LocalFileEvidence.SelectedFile> files = new ArrayList<>();
+        android.content.ContentResolver resolver = ctx.getContentResolver();
+        for (android.net.Uri uri : uris) {
+            String name = null;
+            long size = -1;
+            try (android.database.Cursor cursor = resolver.query(uri,
+                    new String[]{android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE},
+                    null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    int nameIndex = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+                    int sizeIndex = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE);
+                    if (nameIndex >= 0 && !cursor.isNull(nameIndex)) name = cursor.getString(nameIndex);
+                    if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) size = cursor.getLong(sizeIndex);
+                }
+            } catch (Throwable ignore) {}
+            if (name != null && !name.isEmpty()) files.add(new LocalFileEvidence.SelectedFile(name, size));
+        }
+        if (files.isEmpty()) {
+            android.widget.Toast.makeText(ctx, "No readable files selected.", android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        android.widget.Toast.makeText(ctx, "Comparing " + files.size() + " selected files. Nothing will be sent.", android.widget.Toast.LENGTH_SHORT).show();
+        BulkForwardAudit.localFiles(key, files, report -> {
+            android.content.Context callbackCtx = getContext();
+            if (callbackCtx == null) return;
+            if (report != null) showLocalFilesReport(report, 0);
+            else android.widget.Toast.makeText(callbackCtx, "Run unavailable on the active account or not a permitted run.", android.widget.Toast.LENGTH_SHORT).show();
+        });
+    }
+
+    private void showLocalFilesReport(BulkForwardAudit.LocalReport report, int from) {
+        android.content.Context ctx = getContext();
+        if (ctx == null || !BulkForwardAudit.stillOnOriginalAccount(report.run)) return;
+        int end = Math.min(from + 100, report.rows.size());
+        StringBuilder body = new StringBuilder("Local copy found: ").append(report.found)
+                .append("\nPossible local match: ").append(report.possible)
+                .append("\nNo match in selected files: ").append(report.none)
+                .append("\nNot checked: ").append(report.notChecked)
+                .append("\nA local file only proves a copy exists on this device. It never proves the destination received it. Nothing was skipped, resent or marked sent.\n");
+        if (!report.note.isEmpty()) body.append(report.note).append('\n');
+        body.append("\nSelection entries ").append(from + 1).append("\u2013").append(end)
+                .append(" of ").append(report.rows.size()).append("\n\n");
+        for (int i = from; i < end; i++) body.append(report.rows.get(i)).append('\n');
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx, resourcesProvider);
+        b.setTitle("Local files check");
+        b.setMessage(body.toString());
+        if (end < report.rows.size()) b.setPositiveButton("Next 100", (d, w) -> showLocalFilesReport(report, end));
+        if (from > 0) b.setNeutralButton("Previous 100", (d, w) -> showLocalFilesReport(report, Math.max(0, from - 100)));
+        b.setNegativeButton(getString(R.string.Close), null);
+        b.show();
     }
 
     private void showReconcileReport(BulkForwardAudit.Report report, int from) {

@@ -414,4 +414,147 @@ public final class BulkForwardAudit {
         }
         return report;
     }
+
+    public static final class LocalReport {
+        public final Run run;
+        public final ArrayList<String> rows = new ArrayList<>();
+        public int found, possible, none, notChecked;
+        public String note = "";
+        LocalReport(Run run) { this.run = run; }
+    }
+
+    /** File details a source message exposes for comparison; name stays null when it has none. */
+    private static final class ExpectedFile {
+        String name;
+        long size;
+    }
+
+    /**
+     * Read-only local-files check for one saved run. Compares each selected item's source
+     * file name and size with files the user picked. Never sends, skips, deletes or marks
+     * anything, and never touches the transfer queue or private caches.
+     */
+    public static void localFiles(String key, ArrayList<LocalFileEvidence.SelectedFile> files,
+                                  Utilities.Callback<LocalReport> done) {
+        if (files == null) { done.run(null); return; }
+        Utilities.globalQueue.postRunnable(() -> {
+            Run run = read(key, false);
+            AndroidUtilities.runOnUIThread(() -> {
+                if (run == null || !stillOnOriginalAccount(run)
+                        || !knownPermittedPeer(run, run.source, run.sourceKind)
+                        || !knownPermittedPeer(run, run.target, run.targetKind)) { done.run(null); return; }
+                ArrayList<Integer> ids = new ArrayList<>();
+                for (int id : run.selected) ids.add(id);
+                Collections.sort(ids);
+                lookupSource(run, ids, 0, new HashMap<>(), files, done);
+            });
+        });
+    }
+
+    private static void lookupSource(Run run, ArrayList<Integer> ids, int offset,
+                                     HashMap<Integer, ExpectedFile> expected,
+                                     ArrayList<LocalFileEvidence.SelectedFile> files,
+                                     Utilities.Callback<LocalReport> done) {
+        if (!stillOnOriginalAccount(run)) { done.run(null); return; }
+        if (dialogKind(run.account, run.source) != run.sourceKind) {
+            done.run(localReport(run, expected, files, "Source identity or access could not be verified.")); return;
+        }
+        if (offset >= ids.size()) { done.run(localReport(run, expected, files, "")); return; }
+        int end = Math.min(ids.size(), offset + LIMIT);
+        List<Integer> batch = ids.subList(offset, end);
+        TLObject request;
+        if (run.sourceKind == TransferPeerBinding.CHANNEL) {
+            TLRPC.Chat chat = MessagesController.getInstance(run.account).getChat(-run.source);
+            if (chat == null || chat.id != -run.source || chat.access_hash == 0) {
+                done.run(localReport(run, expected, files, "Source access could not be verified.")); return;
+            }
+            TLRPC.TL_inputChannel channel = new TLRPC.TL_inputChannel();
+            channel.channel_id = chat.id; channel.access_hash = chat.access_hash;
+            TLRPC.TL_channels_getMessages req = new TLRPC.TL_channels_getMessages();
+            req.channel = channel; req.id.addAll(batch); request = req;
+        } else {
+            TLRPC.TL_messages_getMessages req = new TLRPC.TL_messages_getMessages();
+            req.id.addAll(batch); request = req;
+        }
+        ConnectionsManager.getInstance(run.account).sendRequest(request, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+            if (!stillOnOriginalAccount(run)) { done.run(null); return; }
+            if (dialogKind(run.account, run.source) != run.sourceKind || error != null || !(response instanceof TLRPC.messages_Messages)
+                    || response instanceof TLRPC.TL_messages_messagesNotModified
+                    || ((run.sourceKind == TransferPeerBinding.CHANNEL) != (response instanceof TLRPC.TL_messages_channelMessages))) {
+                done.run(localReport(run, expected, files, "Source check stopped; unchecked items have no local-file verdict.")); return;
+            }
+            HashSet<Integer> seen = new HashSet<>();
+            for (TLRPC.Message m : ((TLRPC.messages_Messages) response).messages) {
+                if (m == null || !batch.contains(m.id) || !seen.add(m.id)) {
+                    done.run(localReport(run, expected, files, "Source returned an unexpected batch; remaining items are unchecked.")); return;
+                }
+                if (m instanceof TLRPC.TL_messageEmpty) continue;
+                if (!TransferPeerBinding.matches(run.sourceKind, run.source, rawKind(m.peer_id), rawDialog(m, run.owner))) continue;
+                expected.put(m.id, expectedFile(m));
+            }
+            AndroidUtilities.runOnUIThread(() -> lookupSource(run, ids, end, expected, files, done), 400L);
+        }));
+    }
+
+    private static ExpectedFile expectedFile(TLRPC.Message m) {
+        ExpectedFile e = new ExpectedFile();
+        if (m.media instanceof TLRPC.TL_messageMediaDocument) {
+            TLRPC.Document document = m.media.document;
+            if (document != null) {
+                e.size = document.size;
+                for (TLRPC.DocumentAttribute attribute : document.attributes) {
+                    if (attribute instanceof TLRPC.TL_documentAttributeFilename
+                            && attribute.file_name != null && !attribute.file_name.isEmpty()) {
+                        e.name = attribute.file_name;
+                        break;
+                    }
+                }
+                if (e.name == null && document.file_name != null && !document.file_name.isEmpty()) {
+                    e.name = document.file_name;
+                }
+            }
+        }
+        return e;
+    }
+
+    private static String shortName(String name) {
+        return name.length() <= 60 ? name : name.substring(0, 57) + "...";
+    }
+
+    private static LocalReport localReport(Run run, HashMap<Integer, ExpectedFile> expected,
+                                           ArrayList<LocalFileEvidence.SelectedFile> files, String note) {
+        LocalReport report = new LocalReport(run);
+        report.note = note;
+        for (int id : run.selected) {
+            ExpectedFile e = expected.get(id);
+            if (e == null) {
+                report.notChecked++;
+                report.rows.add("#" + id + "  Not checked (source message unavailable)");
+                continue;
+            }
+            boolean comparable = e.name != null && !e.name.isEmpty();
+            LocalFileEvidence.SelectedFile candidate = LocalFileEvidence.bestCandidate(e.name, e.size, files);
+            boolean sizeMatches = candidate != null && LocalFileEvidence.hasSize(candidate, e.size);
+            switch (LocalFileEvidence.classify(false, comparable, candidate != null)) {
+                case LOCAL_COPY_FOUND:
+                    report.found++;
+                    report.rows.add("#" + id + "  Local copy found (" + shortName(e.name) + ")");
+                    break;
+                case POSSIBLE_LOCAL_MATCH:
+                    report.possible++;
+                    report.rows.add("#" + id + "  Possible local match (" + shortName(e.name)
+                            + (sizeMatches ? "; name and size match" : "; name matches, size differs or unknown") + ")");
+                    break;
+                case NO_MATCH_IN_SELECTED:
+                    report.none++;
+                    report.rows.add("#" + id + "  No match in selected files");
+                    break;
+                default:
+                    report.notChecked++;
+                    report.rows.add("#" + id + "  Not checked (no comparable file details)");
+                    break;
+            }
+        }
+        return report;
+    }
 }

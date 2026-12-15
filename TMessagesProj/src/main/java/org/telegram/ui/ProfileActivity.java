@@ -13717,6 +13717,12 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
 
     @Override
     public void onActivityResultFragment(int requestCode, int resultCode, Intent data) {
+        if (requestCode == SharedMediaLayout.REQUEST_LOCAL_FILES_CHECK) {
+            if (sharedMediaLayout != null) {
+                sharedMediaLayout.onActivityResult(requestCode, resultCode, data);
+            }
+            return;
+        }
         if (imageUpdater != null) {
             imageUpdater.onActivityResult(requestCode, resultCode, data);
         }
