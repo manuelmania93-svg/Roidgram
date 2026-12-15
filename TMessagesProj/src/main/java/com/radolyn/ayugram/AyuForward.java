@@ -561,8 +561,19 @@ public class AyuForward {
             }
         }
 
-        // Await each part's own confirmation in order; every part is accounted even when an
-        // earlier part goes uncertain, because already-dispatched parts may still land.
+        // v4.78 phase 1: every part's UPLOAD resolves before any delivery clock runs.
+        // Telegram's grouped send only assembles once the final part is uploaded, so a
+        // delivery deadline started earlier cannot be met by a large album (live: 10x190MB
+        // expired part 1's 300 s window while parts 2-10 were still uploading).
+        int[] uploadResults = new int[pending.size()];
+        for (int k = 0; k < pending.size(); k++) {
+            com.radolyn.ayugram.transfer.LockedTransferRunner.setStageStatus("Waiting for album uploads: " + k + "/" + pending.size() + " done");
+            uploadResults[k] = dispatchParamsAwaitUpload(pending.get(k));
+        }
+
+        // Phase 2: the group can now assemble; confirmations land together. Await each part's
+        // own ack in order; every part is accounted even when an earlier part goes uncertain,
+        // because already-dispatched parts may still land.
         boolean anyUncertain = false;
         int confirmedCount = 0;
         for (int k = 0; k < pending.size(); k++) {
@@ -572,7 +583,7 @@ public class AyuForward {
             if (pd.observed != null) {
                 albumStage = pd.observed;
             }
-            int res = dispatchParamsAwait(pd);
+            int res = dispatchParamsAwaitMessage(pd, uploadResults[k]);
             ItemListener il = itemListener;
             if (il != null) {
                 il.onItemDone(part, res);
@@ -1351,6 +1362,22 @@ public class AyuForward {
     }
 
     private int dispatchParamsAwait(PendingDispatch pending) {
+        return dispatchParamsAwaitMessage(pending, dispatchParamsAwaitUpload(pending));
+    }
+
+    /** v4.78: upload half of a staged send's wait. Album groups run this for every part first. */
+    private int dispatchParamsAwaitUpload(PendingDispatch pending) {
+        if (pending == null) {
+            return AyuSequentialUtils.SEND_FAILED;
+        }
+        if (pending.preResolved) {
+            return pending.preResult;
+        }
+        return AyuSequentialUtils.dispatchSendAwaitUpload(pending.handle);
+    }
+
+    /** v4.78: delivery half; runs only after this part's upload phase resolved. */
+    private int dispatchParamsAwaitMessage(PendingDispatch pending, int uploadResult) {
         if (pending == null) {
             return AyuSequentialUtils.SEND_FAILED;
         }
@@ -1358,7 +1385,7 @@ public class AyuForward {
             return pending.preResult;
         }
         AyuSequentialUtils.SendReceipt receipt = pending.receipt;
-        int res = AyuSequentialUtils.dispatchSendAwait(pending.handle);
+        int res = AyuSequentialUtils.dispatchSendAwaitMessage(pending.handle, uploadResult);
         if (pending.observed != null) pending.observed.ended(receipt.uploadWaitExpired, receipt.deliveryWaitExpired);
         if (res == AyuSequentialUtils.SEND_CONFIRMED && !lastReceiptForDispatch) {
             lastReceipt = receipt;

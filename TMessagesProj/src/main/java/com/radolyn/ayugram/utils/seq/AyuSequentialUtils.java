@@ -225,11 +225,11 @@ public abstract class AyuSequentialUtils {
         return pending;
     }
 
-    public static int dispatchSendAwait(PendingSend pending) {
+    /** Upload half of the wait: blocks until this send's file upload completes, fails, times out or aborts. */
+    public static int dispatchSendAwaitUpload(PendingSend pending) {
         if (pending == null) {
             return SEND_FAILED;
         }
-        DummyMessageWaiter messageWaiter = pending.messageWaiter;
         DummyFileUploadWaiter uploadWaiter = pending.uploadWaiter;
         SendReceipt receipt = pending.receipt;
         if (uploadWaiter != null) {
@@ -241,14 +241,30 @@ public abstract class AyuSequentialUtils {
         }
         // v4.66: the bound local sending id is needed for per-item flood evidence
         // matching whatever the outcome - not only on confirmation.
-        if (receipt != null && messageWaiter != null) {
-            receipt.localId = messageWaiter.sendingId;
+        if (receipt != null && pending.messageWaiter != null) {
+            receipt.localId = pending.messageWaiter.sendingId;
+        }
+        if (uploadWaiter != null && uploadWaiter.hasFailed()) {
+            return uploadWaiter.isTimedOut() ? SEND_UNCERTAIN : SEND_FAILED;
+        }
+        return SEND_CONFIRMED;
+    }
+
+    /** Delivery half: after the upload phase, wait for the bound message's own server ack. */
+    public static int dispatchSendAwaitMessage(PendingSend pending, int uploadResult) {
+        if (pending == null) {
+            return SEND_FAILED;
+        }
+        if (uploadResult != SEND_CONFIRMED) {
+            return uploadResult;
+        }
+        DummyMessageWaiter messageWaiter = pending.messageWaiter;
+        SendReceipt receipt = pending.receipt;
+        if (pending.aborted.get()) {
+            return SEND_UNCERTAIN;
         }
         int result = SEND_CONFIRMED;
-        if (uploadWaiter != null && uploadWaiter.hasFailed()) {
-            result = uploadWaiter.isTimedOut() ? SEND_UNCERTAIN : SEND_FAILED;
-        }
-        if (result == SEND_CONFIRMED && messageWaiter != null) {
+        if (messageWaiter != null) {
             messageWaiter.await();
             if (receipt != null) receipt.deliveryWaitExpired = messageWaiter.isTimedOut();
             if (messageWaiter.hasFailed()) {
@@ -262,6 +278,10 @@ public abstract class AyuSequentialUtils {
             receipt.confirmedAt = messageWaiter.confirmedAt;
         }
         return result;
+    }
+
+    public static int dispatchSendAwait(PendingSend pending) {
+        return dispatchSendAwaitMessage(pending, dispatchSendAwaitUpload(pending));
     }
 
     public static int dispatchSendSync(int currentAccount, long targetDialogId, String uploadPath, boolean waitForMessage, boolean waitForUpload, DispatchAction action, SendReceipt receipt, java.util.function.BooleanSupplier abort) {
