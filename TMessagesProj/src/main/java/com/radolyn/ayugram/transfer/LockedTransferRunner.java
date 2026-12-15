@@ -48,6 +48,10 @@ public class LockedTransferRunner {
     private static final int MAX_AUTO_RESUME = 8;
 
     private static volatile LockedTransferJob current;
+    // Process-local only; never loaded from disk or used by Resume.
+    private static LockedTransferJob cleanIdleNativePredecessor;
+    private static LockedTransferJob guardedNativeTail;
+    private static final java.util.Map<LockedTransferJob, ArrayList<MessageObject>> guardedSuccessors = new java.util.LinkedHashMap<>();
     private static LockedTransferJob seedOwner;
     private static final HashMap<Integer, MessageObject> seedCache = new HashMap<>();
     private static AyuForward forward;
@@ -818,7 +822,45 @@ public class LockedTransferRunner {
         AndroidUtilities.runOnUIThread(() -> startInternal(job, preloadedThreadTop));
     }
 
+    /** Called synchronously on the producer's UI turn, only after adding a new native batch. */
+    public static void startFreshNativeTail(LockedTransferJob job, ArrayList<MessageObject> messages) {
+        if (current != null) {
+            if (current == guardedNativeTail && job.bulkAuditKey != null && job.bulkAuditKey.equals(current.bulkAuditKey)
+                    && BulkForwardAudit.canObservePermittedNativeTail(job, messages)) {
+                guardedSuccessors.put(job, new ArrayList<>(messages));
+            }
+            return;
+        }
+        LockedTransferJob previous = cleanIdleNativePredecessor;
+        if (previous == null || job.bulkAuditKey == null
+                || !job.bulkAuditKey.equals(previous.bulkAuditKey)) return;
+        boolean olderPending = false;
+        boolean isQueued = false;
+        for (LockedTransferJob other : LockedTransferStore.all()) {
+            if (other == job) { isQueued = true; break; }
+            if (other != previous && other.isUnfinished()) {
+                olderPending = true;
+                break;
+            }
+        }
+        boolean pristine = isQueued && !job.ids.isEmpty() && job.count(LockedTransferJob.PENDING) == job.ids.size()
+                && job.sentReceipts.isEmpty() && job.firstAttemptAt.isEmpty();
+        boolean blocked = job.deliveryHold || job.verifyHold || job.missingGuardHold || job.lastError != null;
+        boolean sameRun = job.account == previous.account && job.accountOwnerId == previous.accountOwnerId
+                && job.sourceDialogId == previous.sourceDialogId && job.targetDialogId == previous.targetDialogId
+                && job.threadId == previous.threadId && job.sourcePeerKind == previous.sourcePeerKind
+                && job.targetPeerKind == previous.targetPeerKind;
+        if (NativeTailHandoff.eligible(true, sameRun, !job.reupload && !job.project, ownerMatches(job),
+                BulkForwardAudit.canObservePermittedNativeTail(job, messages), pristine, blocked, olderPending)) {
+            startInternal(job, null, true);
+        }
+    }
+
     private static void startInternal(LockedTransferJob job, MessageObject preloadedThreadTop) {
+        startInternal(job, preloadedThreadTop, false);
+    }
+
+    private static void startInternal(LockedTransferJob job, MessageObject preloadedThreadTop, boolean guarded) {
         ensureUploadObserver();
         if (current != null) {
             android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Queued behind the running transfer. It starts when that one finishes or is paused.", android.widget.Toast.LENGTH_LONG).show();
@@ -842,6 +884,9 @@ public class LockedTransferRunner {
             android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Locked transfer: nothing pending in this job.", android.widget.Toast.LENGTH_LONG).show();
             return;
         }
+        cleanIdleNativePredecessor = null;
+        guardedNativeTail = guarded ? job : null;
+        if (!guarded) guardedSuccessors.clear();
         current = job;
         job.missingGuardHold = false;
         job.missingIds.clear();
@@ -1667,6 +1712,10 @@ public class LockedTransferRunner {
             forward.dispose();
         }
         forward = null;
+        cleanIdleNativePredecessor = error == null && job != null && !job.reupload && !job.project
+                && job.bulkAuditKey != null && !job.ids.isEmpty() && !job.deliveryHold && !job.verifyHold
+                && !job.missingGuardHold && ownerMatches(job)
+                && job.verifiedDeliveryCount() == job.ids.size() ? job : null;
         current = null;
         cache.clear();
         activeItemId = 0;
@@ -1681,6 +1730,24 @@ public class LockedTransferRunner {
         }
         stopService();
         changed();
+        boolean guardedCompletion = job != null && job == guardedNativeTail;
+        guardedNativeTail = null;
+        if (guardedCompletion) {
+            if (cleanIdleNativePredecessor == null) {
+                guardedSuccessors.clear();
+                return;
+            }
+            java.util.Iterator<java.util.Map.Entry<LockedTransferJob, ArrayList<MessageObject>>> it = guardedSuccessors.entrySet().iterator();
+            if (it.hasNext()) {
+                java.util.Map.Entry<LockedTransferJob, ArrayList<MessageObject>> entry = it.next();
+                LockedTransferJob next = entry.getKey();
+                ArrayList<MessageObject> messages = entry.getValue();
+                it.remove();
+                startFreshNativeTail(next, messages);
+                if (current == null) guardedSuccessors.clear();
+            }
+            return;
+        }
         if (error == null) {
             for (LockedTransferJob next : LockedTransferStore.all()) {
                 if (next != job && !next.deliveryHold && next.hasPending() && next.lastError == null && ownerMatches(next)) {

@@ -254,6 +254,20 @@ public final class BulkForwardAudit {
                 && knownPermittedPeer(run, source, run.sourceKind) && knownPermittedPeer(run, target, run.targetKind);
     }
 
+    static boolean canObservePermittedNativeTail(LockedTransferJob job, List<MessageObject> messages) {
+        if (job.reupload || job.project || job.sourcePeerKind == TransferPeerBinding.UNKNOWN
+                || job.targetPeerKind == TransferPeerBinding.UNKNOWN || messages.size() != job.ids.size()
+                || new HashSet<>(job.ids).size() != job.ids.size()) return false;
+        for (int i = 0; i < messages.size(); i++) {
+            MessageObject message = messages.get(i);
+            if (message == null || message.messageOwner == null || message.getId() <= 0
+                    || message.getId() != job.ids.get(i) || message.isAyuDeleted() || com.radolyn.ayugram.AyuForward.isUnforwardable(message)) return false;
+        }
+        return matchesSelection(job.bulkAuditKey, job.account, job.sourceDialogId, messages)
+                && knownPermittedNativeSummary(job.bulkAuditKey, job.account, job.sourceDialogId,
+                        job.targetDialogId, job.threadId);
+    }
+
     public static void nativeWait(boolean auditedNative, String key, int account, long source,
                                   List<Integer> requestIds, String error, long receivedAt) {
         if (!auditedNative || key == null || error == null || requestIds.isEmpty()

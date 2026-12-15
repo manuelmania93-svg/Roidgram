@@ -3011,6 +3011,8 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                                 : "Large bulk: forwarding runs monitored in Locked transfers (progress + resume).";
                         AndroidUtilities.runOnUIThread(() -> android.widget.Toast.makeText(ApplicationLoader.applicationContext, queueToast, android.widget.Toast.LENGTH_LONG).show());
                         com.radolyn.ayugram.transfer.LockedTransferRunner.start(queuedJob, null);
+                    } else if (!lockedChunk && bulkForwardMonitored && summaryChunkNativeOnly && bulkSummaryNativeOnly) {
+                        com.radolyn.ayugram.transfer.LockedTransferRunner.startFreshNativeTail(queuedJob, list);
                     }
                     AndroidUtilities.runOnUIThread(() -> forwardIdsInBatches(srcDialog, ids, to, peer, forwardFromMyName, topMsgId, sentSoFar, restTail, auditKey), bulkForwardChunkDelayMs);
                     return;
