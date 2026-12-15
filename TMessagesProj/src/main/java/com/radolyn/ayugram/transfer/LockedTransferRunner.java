@@ -81,6 +81,7 @@ public class LockedTransferRunner {
             status = "Compressing video to fit the upload limit (this can take a while)...";
             progressPhase = "Compressing";
             progressPct = 0;
+            progressFraction = 0f;
             compStart = System.currentTimeMillis();
             lastProgAt = compStart;
             lastDecAt = lastEncAt = compStart;
@@ -88,6 +89,7 @@ public class LockedTransferRunner {
         } else {
             progressPhase = "";
             progressPct = -1;
+            progressFraction = -1f;
             watchFile = null;
             status = "Compression finished. Preparing the upload...";
             detail = "";
@@ -235,6 +237,7 @@ public class LockedTransferRunner {
             activeItemDownloading = true;
             activeItemPct = (dlProg != null && dlProg < 1f) ? Math.min(99, (int) (dlProg * 100)) : -1;
             progressPct = activeItemPct;
+            progressFraction = (dlProg != null && dlProg < 1f) ? dlProg : -1f;
             progressPhase = "Downloading from source";
             if (!java.util.Objects.equals(wasLabel2, activeItemLabel) || wasDl2 != activeItemDownloading
                     || wasPct2 != activeItemPct || !java.util.Objects.equals(wasPhase2, progressPhase)) {
@@ -260,16 +263,19 @@ public class LockedTransferRunner {
                 activeItemPct = Math.min(99, (int) (p * 100));
                 progressPhase = "Downloading from source";
                 progressPct = activeItemPct;
+                progressFraction = p;
             } else if (FileLoader.getInstance(current.account).isLoadingFile(key)) {
                 activeItemDownloading = true;
                 activeItemPct = -1;
                 progressPhase = "Downloading from source";
                 progressPct = -1;
+                progressFraction = -1f;
             } else if (activeItemDownloading) {
                 activeItemDownloading = false;
                 activeItemPct = -1;
                 progressPhase = "Preparing upload";
                 progressPct = -1;
+                progressFraction = -1f;
             }
         }
         if (wasDl != activeItemDownloading || wasPct != activeItemPct || !java.util.Objects.equals(wasPhase, progressPhase)) {
@@ -384,6 +390,7 @@ public class LockedTransferRunner {
             status = "Splitting the video losslessly into parts (this can take a while)...";
             progressPhase = "Splitting losslessly";
             progressPct = 0;
+            progressFraction = 0f;
             lastDecAt = lastEncAt = System.currentTimeMillis();
         } else {
             lastEvent = "";
@@ -402,6 +409,7 @@ public class LockedTransferRunner {
     /** Keyframe-index phase of the lossless split: pct of the duration indexed, measured ETA. */
     public static void noteSplitIndex(int pct, long etaSec) {
         progressPct = Math.max(0, Math.min(100, pct));
+        progressFraction = progressPct / 100f;
         lastEvent = "Indexing keyframes: " + progressPct + "%"
                 + (etaSec >= 0 ? " · ETA " + fmtEta(etaSec) : "");
         changed();
@@ -410,6 +418,7 @@ public class LockedTransferRunner {
     /** Split-write phase: continuous overall pct (position in the source), measured ETA. */
     public static void noteSplitWrite(int pct, long etaSec) {
         progressPct = Math.max(0, Math.min(100, pct));
+        progressFraction = progressPct / 100f;
         lastEvent = "Writing parts: " + progressPct + "%"
                 + (etaSec >= 0 ? " · ETA " + fmtEta(etaSec) : "");
         changed();
@@ -419,6 +428,7 @@ public class LockedTransferRunner {
         splitWritten += bytes;
         lastEvent = "Part " + i + "/" + n + ": " + (bytes >> 20) + " MB";
         progressPct = Math.max(0, Math.min(100, Math.round(i * 100f / n)));
+        progressFraction = progressPct / 100f;
         lastProgAt = System.currentTimeMillis();
         changed();
     }
@@ -438,6 +448,7 @@ public class LockedTransferRunner {
             int pct = (int) Math.max(0, Math.min(100, encPts * 100 / totalUs));
             if (pct != progressPct) {
                 progressPct = pct;
+                progressFraction = pct / 100f;
                 progressPhase = "Compressing";
                 lastProgAt = lastEncAt;
             }
@@ -509,6 +520,7 @@ public class LockedTransferRunner {
     public static void setCompressionWatch(java.io.File f, int attempt, long bitrate) {
         watchFile = f;
         progressPct = 0;
+        progressFraction = 0f;
         uploadLabel = "";
         partStates = null;
         partUploadPct = 0;
@@ -581,6 +593,8 @@ public class LockedTransferRunner {
     // v4.9 live progress: phase text and 0..100 (or -1 when unknown)
     private static volatile String progressPhase = "";
     private static volatile int progressPct = -1;
+    /** v4.76: real 0..1 progress for ETA/stall sampling and one-decimal display; -1 when unknown. */
+    private static volatile float progressFraction = -1f;
     private static volatile long lastProgressPush;
     private static boolean observerAdded;
 
@@ -590,6 +604,10 @@ public class LockedTransferRunner {
 
     public static int getProgressPct() {
         return progressPct;
+    }
+
+    public static float getProgressFraction() {
+        return progressFraction;
     }
 
     /** Called from the compressor with 0..1. Throttled to about 2 updates per second. */
@@ -645,6 +663,7 @@ public class LockedTransferRunner {
                             + (upSpeedBps > 0 ? " · " + (upSpeedBps >= 1048576 ? (upSpeedBps >> 20) + " MB/s" : (upSpeedBps >> 10) + " KB/s") : "");
                     if (pct != progressPct) {
                         progressPct = pct;
+                        progressFraction = pct / 100f;
                         long now = System.currentTimeMillis();
                         if (now - lastProgressPush >= 700 || pct >= 100) {
                             lastProgressPush = now;
@@ -1024,6 +1043,7 @@ public class LockedTransferRunner {
                 waitingUpload = false;
                 detail = "";
                 progressPct = -1;
+                progressFraction = -1f;
                 progressPhase = "";
                 activeItemLabel = "";
                 activeItemPct = -1;
@@ -1080,6 +1100,7 @@ public class LockedTransferRunner {
         status = "Checking the target chat for copies first (duplicate protection)...";
         progressPhase = "Verifying";
         progressPct = -1;
+        progressFraction = -1f;
         changed();
         fetch(job, true, toVerify, (list, err) -> {
             if (current != job) {
@@ -1146,6 +1167,7 @@ public class LockedTransferRunner {
                 }
                 progressPhase = "";
                 progressPct = -1;
+                progressFraction = -1f;
                 LockedTransferStore.changed();
                 if (held && !clearedAny) {
                     finish("Duplicate check: " + heldLabel + " cannot be verified automatically (photo or text). It stays held - check the target chat, then Remove the job or Resend uncertain to check again. Nothing was resent.");
@@ -1481,6 +1503,7 @@ public class LockedTransferRunner {
         activeItemDownloading = false;
         progressPhase = "Forwarding (server-side)";
         progressPct = -1;
+        progressFraction = -1f;
         int done = job.count(LockedTransferJob.SENT);
         status = "Sending " + (done + 1) + " of " + job.ids.size() + "...";
         LockedTransferStore.changed();

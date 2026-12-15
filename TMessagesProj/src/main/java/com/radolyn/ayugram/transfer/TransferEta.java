@@ -33,6 +33,22 @@ public final class TransferEta {
 
     private static final HashMap<String, Sample> states = new HashMap<>();
 
+    /**
+     * v4.76: card progress text from the REAL fraction. Whole percents below 99%; from 99%
+     * up show one decimal so a moving tail is visible (the integer cap made 99.0-99.9% look
+     * frozen and tripped the stall detector). Flooring never rounds up to 100 while running.
+     */
+    public static String percentText(float fraction) {
+        if (fraction < 0f) {
+            return "";
+        }
+        if (fraction >= 0.99f && fraction < 1f) {
+            int tenths = Math.min(999, (int) (fraction * 1000f));
+            return (tenths / 10) + "." + (tenths % 10);
+        }
+        return String.valueOf(Math.min(100, (int) (fraction * 100f)));
+    }
+
     /** Returns "  ·  ETA m:ss", "  ·  stalled", or "" while warming up. */
     public static synchronized String eta(String key, float fraction) {
         long now = SystemClock.elapsedRealtime();

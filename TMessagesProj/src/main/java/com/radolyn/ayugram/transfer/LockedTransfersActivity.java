@@ -315,7 +315,7 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
             }
         }
         ArrayList<MessageObject> recent = new ArrayList<>(DownloadController.getInstance(account).recentDownloadingFiles);
-        list.addView(section("Downloads"));
+        list.addView(section("Manual downloads"));
         LinearLayout box = whiteBox();
         LinearLayout p = padded();
         if (current.isEmpty()) {
@@ -639,10 +639,14 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
             String posLine = (grp != null && !grp.isEmpty() ? grp + "  ·  " : "") + "item " + Math.min(doneNow, total) + " of " + total + "  ·  " + j.count(LockedTransferJob.PENDING) + " left in queue";
             c.addView(text(posLine, false, false));
             int pct = LockedTransferRunner.getProgressPct();
+            float frac = LockedTransferRunner.getProgressFraction();
             String phase = LockedTransferRunner.getProgressPhase();
             if (phase != null && !phase.isEmpty()) {
-                String eta = pct >= 0 ? TransferEta.eta("job:" + j.id + ":" + phase, pct / 100f) : "";
-                c.addView(text(phase + (pct >= 0 ? "  " + pct + "%" : "") + eta, false, false));
+                // v4.76: ETA/stall sampling sees the real fraction, and 99.x% shows movement.
+                String eta = frac >= 0f ? TransferEta.eta("job:" + j.id + ":" + phase, frac)
+                        : (pct >= 0 ? TransferEta.eta("job:" + j.id + ":" + phase, pct / 100f) : "");
+                String pctText = frac >= 0f ? TransferEta.percentText(frac) : (pct >= 0 ? String.valueOf(pct) : "");
+                c.addView(text(phase + (pctText.isEmpty() ? "" : "  " + pctText + "%") + eta, false, false));
                 android.widget.ProgressBar pb = new android.widget.ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal);
                 if (pct >= 0) {
                     pb.setMax(100);
