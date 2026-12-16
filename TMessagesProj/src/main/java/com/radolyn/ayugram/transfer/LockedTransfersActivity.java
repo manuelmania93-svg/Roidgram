@@ -752,13 +752,18 @@ public class LockedTransfersActivity extends BaseFragment implements LockedTrans
                     }
                 }));
             }
-            if (!j.deliveryHold && LockedTransferRunner.ownerMatches(j) && u > 0) {
-                row.addView(button("Resend uncertain", v -> {
+            if (LockedTransferRunner.ownerMatches(j) && u > 0) {
+                row.addView(button(j.deliveryHold ? "Verify & resume" : "Resend uncertain", v -> {
                     AlertDialog.Builder b = new AlertDialog.Builder(ctx);
-                    b.setTitle("Resend " + u + " uncertain item(s)?");
+                    b.setTitle(j.deliveryHold ? "Verify uncertain delivery?" : "Resend " + u + " uncertain item(s)?");
                     b.setMessage("Duplicate protection: the target chat is checked for copies first. What is already there is adopted as sent (never resent); only what is really missing is sent. Items that cannot be verified automatically (photos, text) stay held.");
-                    b.setPositiveButton("Check, then resend", (d, w) -> {
-                        j.requeueForVerify();
+                    b.setPositiveButton(j.deliveryHold ? "Check and resume" : "Check, then resend", (d, w) -> {
+                        int requeued = j.requeueForVerify();
+                        if (requeued == 0) {
+                            android.widget.Toast.makeText(ctx, "No uncertain items are available to verify.", android.widget.Toast.LENGTH_LONG).show();
+                            rebuild();
+                            return;
+                        }
                         j.verifyHold = false;
                         j.lastError = null;
                         LockedTransferStore.changed();

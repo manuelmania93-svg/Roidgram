@@ -2,6 +2,7 @@ package org.telegram.ui;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import com.radolyn.ayugram.transfer.LockedTransferJob;
@@ -35,10 +36,35 @@ public class LockedTransferJobTest {
         assertTrue(j.deliveryHold);
         assertEquals(LockedTransferJob.DELIVERY_UNCONFIRMED, j.lastError);
         assertEquals(0, j.requeue(LockedTransferJob.FAILED));
-        assertEquals(0, j.requeueForVerify());
         assertEquals(0, j.requeue(LockedTransferJob.UNCERTAIN));
         assertFalse(j.applyDeliveryEvidence(101, 988, 3));
         assertTrue(j.deliveryHold);
+    }
+
+    @Test
+    public void explicitVerificationReleasesDeliveryHoldWithoutBlindResend() {
+        LockedTransferJob j = job(3);
+        j.markInflight(100);
+        j.settleInflight();
+        j.holdUnconfirmedDelivery();
+
+        assertEquals(1, j.requeueForVerify());
+        assertFalse(j.deliveryHold);
+        assertNull(j.lastError);
+        assertEquals(LockedTransferJob.PENDING, j.states[0]);
+        assertTrue(j.verifyIds.contains(100));
+        assertEquals(0, j.requeue(LockedTransferJob.FAILED));
+        assertFalse(j.applyDeliveryEvidence(100, 988, 3));
+        assertEquals(LockedTransferJob.PENDING, j.states[0]);
+        assertEquals(0, j.count(LockedTransferJob.SENT));
+    }
+
+    @Test
+    public void albumConfirmationFallsBackToMatchingReceipt() {
+        assertEquals(987, LockedTransferJob.resolveDeliveryServerId(false, 0, 987, true));
+        assertEquals(654, LockedTransferJob.resolveDeliveryServerId(false, 654, 987, true));
+        assertEquals(0, LockedTransferJob.resolveDeliveryServerId(false, 0, 987, false));
+        assertEquals(0, LockedTransferJob.resolveDeliveryServerId(true, 654, 987, true));
     }
 
     @Test

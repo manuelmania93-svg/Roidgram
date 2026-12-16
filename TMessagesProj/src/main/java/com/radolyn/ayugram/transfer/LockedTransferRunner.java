@@ -1027,9 +1027,11 @@ public class LockedTransferRunner {
                 if (observed != null) job.lastAlbumDiagnostic = observed.summary();
                 boolean acknowledged = result == com.radolyn.ayugram.utils.seq.AyuSequentialUtils.SEND_CONFIRMED;
                 com.radolyn.ayugram.utils.seq.AyuSequentialUtils.SendReceipt receipt = forward == null ? null : forward.lastReceipt;
-                int destinationId = job.splitMsgId == m.getId() ? 0 : observed != null ? observed.confirmedServerId()
-                        : (receipt != null && receipt.matchesDestination(job.account, job.accountOwnerId,
-                                job.targetPeerKind, job.targetDialogId, job.threadId) ? receipt.serverId : 0);
+                boolean receiptMatchesDestination = receipt != null && receipt.matchesDestination(job.account,
+                        job.accountOwnerId, job.targetPeerKind, job.targetDialogId, job.threadId);
+                int destinationId = LockedTransferJob.resolveDeliveryServerId(job.splitMsgId == m.getId(),
+                        observed != null ? observed.confirmedServerId() : 0,
+                        receipt != null ? receipt.serverId : 0, receiptMatchesDestination);
                 boolean sent = acknowledged && job.applyDeliveryEvidence(m.getId(), destinationId,
                         receipt == null ? 0 : receipt.confirmedAt);
                 if (acknowledged && !sent) {

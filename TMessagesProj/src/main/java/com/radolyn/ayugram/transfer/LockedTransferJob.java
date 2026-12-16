@@ -119,6 +119,13 @@ public class LockedTransferJob {
         return true;
     }
 
+    public static int resolveDeliveryServerId(boolean splitItem, int observedServerId,
+            int receiptServerId, boolean receiptMatchesDestination) {
+        if (splitItem) return 0;
+        if (observedServerId > 0) return observedServerId;
+        return receiptMatchesDestination && receiptServerId > 0 ? receiptServerId : 0;
+    }
+
     public void holdUnconfirmedDelivery() {
         deliveryHold = true;
         lastError = DELIVERY_UNCONFIRMED;
@@ -229,15 +236,20 @@ public class LockedTransferJob {
     /** Verification could not decide (photo/text, no reliable fingerprint): item is held. */
     public boolean verifyHold;
 
-    /** Uncertain -> pending, but flagged for target-chat verification before any resend. */
+    /** User-authorized recovery: clears the delivery hold only while flagging uncertain items for verification. */
     public int requeueForVerify() {
-        if (deliveryHold) return 0;
         int n = 0;
         for (int i = 0; i < states.length; i++) {
             if (states[i] == UNCERTAIN) {
                 states[i] = PENDING;
                 verifyIds.add(ids.get(i));
                 n++;
+            }
+        }
+        if (n > 0) {
+            deliveryHold = false;
+            if (DELIVERY_UNCONFIRMED.equals(lastError)) {
+                lastError = null;
             }
         }
         return n;
