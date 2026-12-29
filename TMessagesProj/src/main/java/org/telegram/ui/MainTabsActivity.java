@@ -150,6 +150,8 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     private BlurredBackgroundDrawable searchTabButtonBackground;
     private View fadeView;
     private FrameLayout searchTabButton;
+    private BlurredBackgroundDrawable teleMapTabButtonBackground;
+    private FrameLayout teleMapTabButton;
     private ArrayList<MainTabsConfigManager.TabState> configuredTabs = new ArrayList<>();
     private boolean lastBottomBarHidden = isBottomBarHidden();
     private boolean lastFeedTabEnabled = MainTabsConfigManager.isFeedTabEnabled();
@@ -421,6 +423,30 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         searchBtnLp.setMarginStart(-dp(10));
         searchBtnLp.setMarginEnd(dp(4));
         tabsBarContainer.addView(searchTabButton, searchBtnLp);
+
+        teleMapTabButton = new FrameLayout(context);
+        teleMapTabButton.setClipChildren(false);
+        teleMapTabButton.setClipToPadding(false);
+        teleMapTabButtonBackground = iBlur3FactoryGlass.create(teleMapTabButton, BlurredBackgroundProviderImpl.mainTabs(resourceProvider));
+        teleMapTabButtonBackground.setRadius(dp(28));
+        teleMapTabButtonBackground.setPadding(dp(0.334f));
+        teleMapTabButton.setBackground(teleMapTabButtonBackground);
+
+        ImageView teleMapIcon = new ImageView(context);
+        teleMapIcon.setImageResource(R.drawable.msg_stats);
+        teleMapIcon.setPadding(dp(14), dp(14), dp(14), dp(14));
+        teleMapIcon.setColorFilter(new PorterDuffColorFilter(
+            Theme.getColor(Theme.key_glass_tabUnselected, resourceProvider), PorterDuff.Mode.SRC_IN));
+        teleMapTabButton.addView(teleMapIcon, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+
+        teleMapTabButton.setClickable(true);
+        teleMapTabButton.setContentDescription("TeleMap");
+        teleMapTabButton.setOnClickListener(v -> onTeleMapTabButtonClicked());
+        int teleMapBtnSize = dp(56);
+        LinearLayout.LayoutParams teleMapBtnLp = new LinearLayout.LayoutParams(teleMapBtnSize, teleMapBtnSize);
+        teleMapBtnLp.setMarginStart(-dp(10));
+        teleMapBtnLp.setMarginEnd(dp(4));
+        tabsBarContainer.addView(teleMapTabButton, teleMapBtnLp);
         tabsViewWrapper.addView(tabsBarContainer, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
 
         tabsViewWrapper.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
@@ -443,6 +469,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         updateLayout();
         checkUnreadCount(false);
         updateSearchTabButtonVisibility();
+        updateTeleMapTabButtonVisibility();
         return contentView;
     }
 
@@ -999,6 +1026,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             checkUi_fadeView();
         }
         updateSearchTabButtonVisibility();
+        updateTeleMapTabButtonVisibility();
     }
 
     public interface TabFragmentDelegate {
@@ -1250,6 +1278,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             if (searchTabButton != null) {
                 searchTabButton.setVisibility(View.GONE);
             }
+            if (teleMapTabButton != null) {
+                teleMapTabButton.setVisibility(View.GONE);
+            }
             return;
         }
         final boolean isUpdateLayoutVisible = updateLayoutWrapper.isUpdateLayoutVisible();
@@ -1407,6 +1438,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         if (searchTabButtonBackground != null) {
             searchTabButtonBackground.updateColors();
         }
+        if (teleMapTabButtonBackground != null) {
+            teleMapTabButtonBackground.updateColors();
+        }
         blur3_invalidateBlur();
         if (fadeView != null) {
             fadeView.invalidate();
@@ -1417,7 +1451,11 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         if (searchTabButton != null) {
             searchTabButton.invalidate();
         }
+        if (teleMapTabButton != null) {
+            teleMapTabButton.invalidate();
+        }
         updateSearchTabButtonVisibility();
+        updateTeleMapTabButtonVisibility();
         if (tabs != null) {
             for (GlassTabView tabView : tabs) {
                 tabView.updateColorsLottie();
@@ -1744,7 +1782,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             if (wrapperWidth > 0) {
                 int containerPadding = tabsBarContainer.getPaddingLeft() + tabsBarContainer.getPaddingRight();
                 int outerInset = dp(Math.min(DialogsActivity.MAIN_TABS_MARGIN, 6));
-                int maxTabsWidth = Math.max(0, wrapperWidth - containerPadding - outerInset * 2);
+                int maxTabsWidth = Math.max(0, wrapperWidth - containerPadding - outerInset * 2 - teleMapButtonTotalWidth());
                 baseTabsWidth = Math.min(baseTabsWidth, maxTabsWidth);
             }
             if (tabsLp.width != baseTabsWidth) {
@@ -1766,7 +1804,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
         int containerPadding = tabsBarContainer.getPaddingLeft() + tabsBarContainer.getPaddingRight();
         int outerInset = dp(Math.min(DialogsActivity.MAIN_TABS_MARGIN, 6));
-        int maxTabsWidth = Math.max(0, wrapperWidth - containerPadding - searchBtnWidth - gap - endInset - outerInset * 2);
+        int maxTabsWidth = Math.max(0, wrapperWidth - containerPadding - searchBtnWidth - gap - endInset - outerInset * 2 - teleMapButtonTotalWidth());
         if (tabsLp.width != maxTabsWidth) {
             tabsLp.width = maxTabsWidth;
             tabsView.setLayoutParams(tabsLp);
@@ -1775,9 +1813,44 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
         int bgPadding = dp(MainTabsHelper.getMainTabsMargin() - 0.334f);
         int leftVisualPad = tabsBarContainer.getPaddingLeft() + bgPadding;
-        int rightVisualPad = tabsBarContainer.getPaddingRight() + endInset;
+        int rightVisualPad = tabsBarContainer.getPaddingRight() + endInset + teleMapButtonTotalWidth();
         float correction = (rightVisualPad - leftVisualPad) / 2f;
         tabsBarContainer.setTranslationX(correction);
+    }
+
+    private int teleMapButtonTotalWidth() {
+        if (teleMapTabButton == null || teleMapTabButton.getVisibility() != View.VISIBLE) return 0;
+        int w = teleMapTabButton.getWidth() > 0 ? teleMapTabButton.getWidth() : dp(56);
+        ViewGroup.LayoutParams lp = teleMapTabButton.getLayoutParams();
+        if (lp instanceof LinearLayout.LayoutParams) {
+            w += ((LinearLayout.LayoutParams) lp).getMarginStart() + ((LinearLayout.LayoutParams) lp).getMarginEnd();
+        }
+        return w;
+    }
+
+    private void onTeleMapTabButtonClicked() {
+        int chatsPosition = getTabIndex(MainTabsConfigManager.TabType.CHATS);
+        if (chatsPosition >= 0 && viewPager != null) {
+            viewPager.scrollToPosition(chatsPosition);
+        }
+        final DialogsActivity target = dialogsActivity;
+        if (target != null) {
+            AndroidUtilities.runOnUIThread(target::showChatStats, 220);
+        }
+    }
+
+    private void updateTeleMapTabButtonVisibility() {
+        if (teleMapTabButton == null) return;
+        boolean show = !isBottomBarHidden();
+        teleMapTabButton.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (show) {
+            View child = teleMapTabButton.getChildAt(0);
+            if (child instanceof ImageView) {
+                ((ImageView) child).setColorFilter(new PorterDuffColorFilter(
+                    Theme.getColor(Theme.key_glass_tabUnselected, resourceProvider), PorterDuff.Mode.SRC_IN));
+            }
+        }
+        repositionSearchButton();
     }
 
     private void onSearchTabButtonClicked() {
