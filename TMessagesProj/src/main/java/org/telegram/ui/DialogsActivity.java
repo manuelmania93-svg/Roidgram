@@ -10784,11 +10784,12 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         if (NaConfig.INSTANCE.getAlwaysShowDownloadIcon().Bool()) {
             showDownloads = true;
         }
-        if ((getDownloadController().hasUnviewedDownloads() || showDownloads || (downloadsItem.getVisibility() == View.VISIBLE && downloadsItem.getAlpha() == 1 && !force))) {
-            downloadsItemVisible = true;
-        } else {
-            downloadsItemVisible = false;
-        }
+        // Roidgram: the header downloads-progress item and the Locked transfers icon are both
+        // 48dp menu items that start GONE, and once a download made the progress item visible
+        // its glyph landed on top of the Locked transfers arrow (two down arrows, a frame and a
+        // tray in one slot - "symbols still overlap", his report on v4.79). Keep the header to
+        // one icon per slot; downloads stay reachable from the menu entry.
+        downloadsItemVisible = false;
         checkUi_itemDownloadsVisibility();
 
         final SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE);
