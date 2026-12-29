@@ -541,7 +541,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     public static boolean switchingTheme;
     private int chatStatsPolls;
 
-    private void showChatStats() {
+    public void showChatStats() {
         final MessagesController mc = getMessagesController();
         boolean more = false;
         // dialogsEndReached flips when the local cache runs out; the server may still have hundreds more.
@@ -3585,9 +3585,6 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         fragmentSearchField.setPivotX(0);
         fragmentSearchField.setPivotY(0);
         if (initialDialogsType == DIALOGS_TYPE_DEFAULT) {
-            ActionBarMenuItem chatStatsItem = menu.addItem(-48, R.drawable.msg_stats);
-            chatStatsItem.setContentDescription("TeleMap");
-            chatStatsItem.setOnClickListener(v -> showChatStats());
             speedItem = menu.addItem(-47, R.drawable.avd_speed);
             AndroidUtilities.removeFromParent(speedItem);
             speedItem.setOnClickListener(v -> showDialog(new PremiumFeatureBottomSheet(DialogsActivity.this, PremiumPreviewFragment.PREMIUM_FEATURE_DOWNLOAD_SPEED, true)));
