@@ -830,45 +830,42 @@ public class TopicsFragment extends BaseFragment implements NotificationCenter.N
         });
         ActionBarMenu menu = actionBar.createMenu();
 
-        if (parentDialogsActivity != null) {
-            searchItem = menu.addItem(0, R.drawable.outline_header_search);
-            searchItem.setOnClickListener(e -> {
-                openParentSearch();
-            });
-        } else {
-            searchItem = menu.addItem(0, R.drawable.outline_header_search);
-            searchItem.setIsSearchField(true).setActionBarMenuItemSearchListener(new ActionBarMenuItem.ActionBarMenuItemSearchListener() {
-                @Override
-                public void onSearchExpand() {
-                    animateToSearchView(true);
-                    searchContainer.setSearchString("");
-                    searchContainer.setAlpha(0);
-                    searchContainer.emptyView.showProgress(true, false);
-                }
+        // Roidgram: the magnifier in the Topics screen always opens the topic search here -
+        // topic titles plus messages. It used to hand off to the parent chat-list search when
+        // this fragment was opened from the dialog list, which searched messages only and
+        // never the topics he was looking at.
+        searchItem = menu.addItem(0, R.drawable.outline_header_search);
+        searchItem.setIsSearchField(true).setActionBarMenuItemSearchListener(new ActionBarMenuItem.ActionBarMenuItemSearchListener() {
+            @Override
+            public void onSearchExpand() {
+                animateToSearchView(true);
+                searchContainer.setSearchString("");
+                searchContainer.setAlpha(0);
+                searchContainer.emptyView.showProgress(true, false);
+            }
 
-                @Override
-                public void onSearchCollapse() {
-                    animateToSearchView(false);
-                }
+            @Override
+            public void onSearchCollapse() {
+                animateToSearchView(false);
+            }
 
-                @Override
-                public void onTextChanged(EditText editText) {
-                    String text = editText.getText().toString();
-                    searchContainer.setSearchString(text);
-                }
+            @Override
+            public void onTextChanged(EditText editText) {
+                String text = editText.getText().toString();
+                searchContainer.setSearchString(text);
+            }
 
-                @Override
-                public void onSearchFilterCleared(FiltersView.MediaFilterData filterData) {
+            @Override
+            public void onSearchFilterCleared(FiltersView.MediaFilterData filterData) {
 
-                }
-            });
-            searchItem.setSearchPaddingStart(56);
-            searchItem.setSearchFieldHint(getString(R.string.Search));
-            EditTextBoldCursor editText = searchItem.getSearchField();
-            editText.setTextColor(getThemedColor(Theme.key_windowBackgroundWhiteBlackText));
-            editText.setHintTextColor(getThemedColor(Theme.key_player_time));
-            editText.setCursorColor(getThemedColor(Theme.key_chat_messagePanelCursor));
-        }
+            }
+        });
+        searchItem.setSearchPaddingStart(56);
+        searchItem.setSearchFieldHint(getString(R.string.Search));
+        EditTextBoldCursor editText = searchItem.getSearchField();
+        editText.setTextColor(getThemedColor(Theme.key_windowBackgroundWhiteBlackText));
+        editText.setHintTextColor(getThemedColor(Theme.key_player_time));
+        editText.setCursorColor(getThemedColor(Theme.key_chat_messagePanelCursor));
         other = menu.addItem(0, R.drawable.ic_ab_other, themeDelegate);
         other.setContentDescription(getString(R.string.AccDescrMoreOptions));
         other.addSubItem(toggle_id, R.drawable.msg_discussion, getString(R.string.TopicViewAsMessages));
